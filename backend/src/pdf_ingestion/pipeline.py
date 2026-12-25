@@ -1,6 +1,7 @@
 """
 PDF Ingestion Pipeline Orchestrator
 Main workflow for automatic PDF processing.
+Enhanced with structured logging and progress tracking.
 """
 
 import json
@@ -29,6 +30,7 @@ from classification import classify_document
 from parser import extract_text
 from tables import extract_tables_from_pdf
 from structure import detect_structure
+from pipeline_logger import PipelineLogger
 
 
 class PDFIngestionPipeline:
@@ -45,9 +47,16 @@ class PDFIngestionPipeline:
         self.document_id = f"DOC_{uuid.uuid4().hex[:8].upper()}"
         self.warnings: list = []
         self.processing_steps: list = []
+        
+        # Initialize logger
+        self.logger = PipelineLogger(
+            file_name=self.file_path.name,
+            verbose=True,
+            log_file=None  # Can be set to log file path if needed
+        )
     
     def _log_step(self, step_name: str, status: str, details: str = ""):
-        """Log a processing step."""
+        """Log a processing step (kept for backward compatibility, delegates to logger)."""
         log_entry = {
             "step": step_name,
             "status": status,
@@ -55,20 +64,18 @@ class PDFIngestionPipeline:
             "details": details
         }
         self.processing_steps.append(log_entry)
-        print(f"\n[PDF-PIPELINE] {step_name}: {status}")
-        if details:
-            print(f"  > {details}")
     
     def process(self) -> Tuple[bool, Dict[str, Any]]:
         """
-        Main pipeline execution.
+        Main pipeline execution with enhanced logging.
         Returns: (success, extraction_result)
         """
-        print(f"\n{'='*60}")
-        print(f"PDF INGESTION PIPELINE - Starting")
-        print(f"{'='*60}")
-        print(f"File: {self.file_path.name}")
-        print(f"File ID: {self.file_id}")
+        # Print banner
+        print(f"\n{'='*70}")
+        print(f"{'PDF INGESTION PIPELINE':^70}")
+        print(f"{'='*70}")
+        self.logger.info("PIPELINE", f"Processing: {self.file_path.name}")
+        self.logger.info("PIPELINE", f"File ID: {self.file_id}", f"Document ID: {self.document_id}")
         
         result = {
             "schema_version": "1.0",
@@ -80,124 +87,194 @@ class PDFIngestionPipeline:
         }
         
         # STEP 1: Validate PDF
-        print(f"\n[1/7] VALIDATION")
-        is_valid, validation_result = validate_and_inspect(self.file_path)
-        
-        if not is_valid:
-            self._log_step("PDF Validation", "FAILED", validation_result.get("error", "Unknown error"))
-            result["warnings"] = validation_result.get("warnings", [])
-            result["error"] = validation_result.get("error")
+        self.logger.step_start(1, "PDF Validation", "Checking file integrity and metadata")
+        try:
+            is_valid, validation_result = validate_and_inspect(self.file_path)
+            
+            if not is_valid:
+                error_msg = validation_result.get("error", "Unknown error")
+                self.logger.step_failed(1, "PDF Validation", error_msg)
+                result["warnings"] = validation_result.get("warnings", [])
+                result["error"] = error_msg
+                return False, result
+            
+            page_count = validation_result['metadata']['page_count']
+            file_size_bytes = validation_result['metadata']['file_size_bytes']
+            file_size_mb = file_size_bytes / (1024 * 1024)
+            self.logger.step_success(1, "PDF Validation", 
+                f"Valid PDF | Pages: {page_count} | Size: {file_size_mb:.1f}MB")
+            result["file"] = validation_result["metadata"]
+            result["file"]["file_id"] = self.file_id
+            
+        except Exception as e:
+            self.logger.step_failed(1, "PDF Validation", str(e))
             return False, result
         
-        self._log_step("PDF Validation", "SUCCESS", f"PDF is valid ({validation_result['metadata']['page_count']} pages)")
-        result["file"] = validation_result["metadata"]
-        result["file"]["file_id"] = self.file_id
-        
-        # STEP 2: Check for duplicates (via hash)
-        file_hash = validation_result["metadata"]["sha256"]
-        print(f"\n[2/7] DUPLICATE CHECK")
-        self._log_step("Duplicate Check", "SUCCESS", f"Hash: {file_hash[:16]}...")
+        # STEP 2: Check for duplicates
+        self.logger.step_start(2, "Duplicate Check", "Computing file hash")
+        try:
+            file_hash = validation_result["metadata"]["sha256"]
+            self.logger.step_success(2, "Duplicate Check", f"Hash: {file_hash[:16]}...")
+            self.logger.debug("HASH", "Full hash", file_hash)
+            
+        except Exception as e:
+            self.logger.step_warning(2, "Duplicate Check", f"Could not compute hash: {str(e)}")
         
         # STEP 3: Extract text
-        print(f"\n[3/7] TEXT EXTRACTION")
-        extraction_result = extract_text(self.file_path)
-        
-        if not extraction_result["success"]:
-            self._log_step("Text Extraction", "FAILED", "Could not extract text from PDF")
-            result["warnings"].extend(extraction_result.get("warnings", []))
+        self.logger.step_start(3, "Text Extraction", "Using Docling neural extraction")
+        try:
+            extraction_result = extract_text(self.file_path)
+            
+            if not extraction_result["success"]:
+                error_msg = "Text extraction returned no content"
+                self.logger.step_failed(3, "Text Extraction", error_msg)
+                result["warnings"].extend(extraction_result.get("warnings", []))
+                return False, result
+            
+            extracted_text = extraction_result.get("reconstructed_text") or extraction_result["text"]
+            char_count = len(extracted_text)
+            method = extraction_result.get("extraction_method", "unknown")
+            warnings = extraction_result.get("warnings", [])
+            
+            details = f"Extracted: {char_count:,} chars | Method: {method}"
+            if warnings:
+                for warn in warnings:
+                    self.logger.step_warning(3, "Text Extraction", warn)
+                details += f" | Warnings: {len(warnings)}"
+            
+            self.logger.step_success(3, "Text Extraction", details)
+            
+            result["processing"]["parser"] = extraction_result["parser"]
+            result["processing"]["extraction_method"] = method
+            result["processing"]["text_length"] = char_count
+            
+        except Exception as e:
+            self.logger.step_failed(3, "Text Extraction", str(e))
             return False, result
         
-        # Use reconstructed text if available (multi-column fix applied)
-        # Otherwise use raw text
-        extracted_text = extraction_result.get("reconstructed_text") or extraction_result["text"]
-        self._log_step("Text Extraction", "SUCCESS", f"Extracted {len(extracted_text)} characters")
-        
-        result["processing"]["parser"] = extraction_result["parser"]
-        result["processing"]["extraction_method"] = extraction_result["extraction_method"]
-        result["processing"]["column_fix_applied"] = extraction_result.get("column_fix_applied", False)
-        
         # STEP 4: Classify document
-        print(f"\n[4/7] CLASSIFICATION")
-        classification = classify_document(extracted_text)
+        self.logger.step_start(4, "Classification", "Analyzing document category, type, and language")
+        try:
+            classification = classify_document(extracted_text)
+            
+            category = classification.get('category', {})
+            doc_type = classification.get('document_type', {})
+            language = classification.get('language', 'unknown')
+            
+            details = (f"Category: {category.get('value', 'N/A')} ({category.get('confidence', 'N/A')}) | "
+                      f"Type: {doc_type.get('value', 'N/A')} ({doc_type.get('confidence', 'N/A')}) | "
+                      f"Language: {language}")
+            self.logger.step_success(4, "Classification", details)
+            
+        except Exception as e:
+            self.logger.step_warning(4, "Classification", f"Classification failed: {str(e)}")
+            classification = {}
         
-        self._log_step(
-            "Classification",
-            "SUCCESS",
-            f"Category: {classification['category']['value']} ({classification['category']['confidence']}), "
-            f"Type: {classification['document_type']['value']} ({classification['document_type']['confidence']}), "
-            f"Language: {classification['language']}"
-        )
-        
-        # STEP 5: Detect structure (headings, sections)
-        print(f"\n[5/7] STRUCTURE DETECTION")
-        structure_result = detect_structure(extracted_text)
-        
-        self._log_step(
-            "Structure Detection",
-            "SUCCESS",
-            f"Found {structure_result['heading_count']} headings, {structure_result['section_count']} sections"
-        )
+        # STEP 5: Detect structure
+        self.logger.step_start(5, "Structure Detection", "Finding headings, sections, and blocks")
+        try:
+            structure_result = detect_structure(extracted_text)
+            
+            heading_count = structure_result.get('heading_count', 0)
+            section_count = structure_result.get('section_count', 0)
+            block_count = len(structure_result.get('blocks', []))
+            
+            details = f"Headings: {heading_count} | Sections: {section_count} | Blocks: {block_count}"
+            self.logger.step_success(5, "Structure Detection", details)
+            
+        except Exception as e:
+            self.logger.step_warning(5, "Structure Detection", f"Structure detection failed: {str(e)}")
+            structure_result = {}
         
         # STEP 6: Extract tables
-        print(f"\n[6/7] TABLE EXTRACTION")
-        table_result = extract_tables_from_pdf(self.file_path)
-        
-        self._log_step(
-            "Table Extraction",
-            "SUCCESS",
-            f"Extracted {table_result['table_count']} tables"
-        )
-        
-        result["warnings"].extend(table_result.get("warnings", []))
+        self.logger.step_start(6, "Table Extraction", "Processing tables with structured extraction")
+        try:
+            table_result = extract_tables_from_pdf(self.file_path)
+            
+            table_count = table_result.get('table_count', 0)
+            method = table_result.get('extraction_method', 'unknown')
+            warnings = table_result.get('warnings', [])
+            
+            details = f"Tables found: {table_count} | Method: {method}"
+            if warnings:
+                for warn in warnings:
+                    self.logger.step_warning(6, "Table Extraction", warn)
+                details += f" | Warnings: {len(warnings)}"
+            
+            self.logger.step_success(6, "Table Extraction", details)
+            result["warnings"].extend(warnings)
+            
+        except Exception as e:
+            self.logger.step_warning(6, "Table Extraction", f"Table extraction failed: {str(e)}")
+            table_result = {"tables": [], "table_count": 0}
         
         # STEP 7: Create structured output
-        print(f"\n[7/7] STRUCTURE CREATION")
+        self.logger.step_start(7, "Structure Creation", "Building final document object")
+        try:
+            document = {
+                "document_id": self.document_id,
+                "parent_file_id": self.file_id,
+                "title": result["file"].get("pdf_metadata", {}).get("title", "Unknown"),
+                "document_reference": "TBD",
+                "version": "1.0",
+                "language": classification.get("language", "unknown"),
+                "category": classification.get("category", {}),
+                "document_type": classification.get("document_type", {}),
+                "coverage_completeness": classification.get("coverage_completeness", "unknown"),
+                "source_pdf_pages": list(range(1, result["file"]["page_count"] + 1)),
+                "extraction_timestamp": datetime.now().isoformat(),
+                "raw_text": extraction_result["text"],
+                "text": extracted_text,
+                "text_length": len(extracted_text),
+                "headings": structure_result.get("headings", []),
+                "sections": structure_result.get("sections", []),
+                "blocks": structure_result.get("blocks", []),
+                "tables": table_result.get("tables", []),
+                "table_count": table_result.get("table_count", 0)
+            }
+            
+            result["documents"].append(document)
+            result["warnings"].extend(extraction_result.get("warnings", []))
+            result["warnings"].extend(structure_result.get("warnings", []))
+            result["processing_steps"] = self.processing_steps
+            result["status"] = "success"
+            
+            self.logger.step_success(7, "Structure Creation",
+                f"Document created with {document['table_count']} tables, "
+                f"{len(document['headings'])} headings, {len(document['sections'])} sections")
+            
+        except Exception as e:
+            self.logger.step_failed(7, "Structure Creation", str(e))
+            return False, result
         
-        document = {
-            "document_id": self.document_id,
-            "parent_file_id": self.file_id,
-            "title": result["file"].get("pdf_metadata", {}).get("title", "Unknown"),
-            "document_reference": "TBD",
-            "version": "1.0",
-            "language": classification.get("language", "unknown"),
-            "category": classification.get("category", {}),
-            "document_type": classification.get("document_type", {}),
-            "coverage_completeness": classification.get("coverage_completeness", "unknown"),
-            "source_pdf_pages": list(range(1, result["file"]["page_count"] + 1)),
-            "extraction_timestamp": datetime.now().isoformat(),
-            "raw_text": extraction_result["text"],  # Keep original text for reference
-            "text": extracted_text,  # Main text (reconstructed if multi-column fix applied)
-            "text_length": len(extracted_text),
-            "headings": structure_result.get("headings", []),
-            "sections": structure_result.get("sections", []),
-            "blocks": structure_result.get("blocks", []),
-            "tables": table_result.get("tables", []),
-            "table_count": table_result.get("table_count", 0)
-        }
-        
-        result["documents"].append(document)
-        result["warnings"].extend(extraction_result.get("warnings", []))
-        result["warnings"].extend(structure_result.get("warnings", []))
-        result["processing_steps"] = self.processing_steps
-        result["status"] = "success"
-        
-        self._log_step("Pipeline Complete", "SUCCESS", f"Document {self.document_id} created with {len(document['tables'])} tables")
+        # Print summary
+        print(f"\n{'='*70}")
+        self.logger.print_summary()
+        print(f"{'='*70}\n")
         
         return True, result
     
     def save_output(self, result: Dict[str, Any]) -> Path:
-        """Save extraction result as JSON."""
+        """Save extraction result as JSON with enhanced logging."""
         # Use original PDF filename (with .json extension)
         output_file = self.output_dir / f"{self.file_id}.json"
         
         # Clean the result to ensure JSON serializability
         result_clean = self._clean_for_json(result)
         
-        with open(output_file, 'w', encoding='utf-8') as f:
-            json.dump(result_clean, f, indent=2, ensure_ascii=False, cls=PDFJSONEncoder)
-        
-        print(f"\n[ OK ] Extraction saved to: {output_file}")
-        return output_file
+        try:
+            with open(output_file, 'w', encoding='utf-8') as f:
+                json.dump(result_clean, f, indent=2, ensure_ascii=False, cls=PDFJSONEncoder)
+            
+            file_size_kb = output_file.stat().st_size / 1024
+            self.logger.success("OUTPUT", f"Saved to {output_file.name}",
+                              f"Size: {file_size_kb:.1f}KB")
+            
+            return output_file
+            
+        except Exception as e:
+            self.logger.error("OUTPUT", f"Failed to save output", str(e))
+            raise
     
     @staticmethod
     def _clean_for_json(obj):

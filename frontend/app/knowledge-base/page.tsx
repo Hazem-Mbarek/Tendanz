@@ -73,15 +73,15 @@ const sourceDetails: Record<string, Array<{ name: string; path: string; type: st
     { name: "faq.jsonl", path: "data/knowledge/faq/faq.jsonl", type: "FAQ Records" },
   ],
   database: [
-    { name: "loghub.db", path: "data/knowledge/company/database/loghub.db", type: "SQLite Database" },
-    { name: "create_sqlite.sql", path: "data/knowledge/company/database/create_sqlite.sql", type: "Schema" },
-    { name: "seed2.sql", path: "data/knowledge/company/database/seed2.sql", type: "Sample Data" },
+    { name: "database.db", path: "data/knowledge/company/database/database.db", type: "SQLite Database" },
+    { name: "schema.sql", path: "data/knowledge/company/database/create_sqlite.sql", type: "Schema" },
+    { name: "sample_data.sql", path: "data/knowledge/company/database/seed2.sql", type: "Sample Data" },
   ],
   reports: [
     { name: "Sales Report Q3 2026", path: "data/knowledge/reports/sales_report_q3_2026.csv", type: "Revenue Data" },
     { name: "Inventory Snapshot", path: "data/knowledge/reports/inventory_snapshot.csv", type: "Stock Levels" },
-    { name: "Shipment Performance", path: "data/knowledge/reports/shipment_performance.csv", type: "Logistics" },
-    { name: "Fleet Utilization", path: "data/knowledge/reports/fleet_utilization.csv", type: "Operations" },
+    { name: "Shipment Performance", path: "data/knowledge/reports/shipment_performance.csv", type: "Operations Data" },
+    { name: "Fleet Utilization", path: "data/knowledge/reports/fleet_utilization.csv", type: "Resource Metrics" },
     { name: "Financial Summary", path: "data/knowledge/reports/financial_summary.csv", type: "Financials" },
   ],
 }

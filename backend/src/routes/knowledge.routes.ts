@@ -44,9 +44,8 @@ const upload = multer({
       cb(null, uploadDir)
     },
     filename: (req: any, file: any, cb: any) => {
-      const timestamp = Date.now()
-      const filename = `${timestamp}-${file.originalname}`
-      cb(null, filename)
+      // Keep original filename without timestamp
+      cb(null, file.originalname)
     }
   }),
   fileFilter: (req: any, file: any, cb: any) => {
@@ -116,11 +115,10 @@ router.get("/files", async (req: Request, res: Response) => {
     const fileList = files.map((filename) => {
       const filePath = path.join(filesDir, filename)
       const stat = fs.statSync(filePath)
-      const originalName = filename.split("-").slice(1).join("-")
       
       return {
         id: filename,
-        name: originalName,
+        name: filename,  // Use filename as-is (no timestamp prefix anymore)
         size: `${(stat.size / 1024 / 1024).toFixed(2)} MB`,
         lastUpdated: new Date(stat.mtime).toLocaleString(),
         type: "document",
@@ -590,10 +588,10 @@ function triggerPDFExtraction(filePath: string): Promise<void> {
     const extractionScript = path.join(backendDir, "src/pdf_ingestion/pipeline.py")
     
     // Run Python extraction script
-    // Timeout: 5 minutes (300s) for large PDFs with OCR processing
+    // Timeout: 10 minutes (600s) for large PDFs (79+ pages) with Docling neural extraction
     const pythonProcess = spawn("python", [extractionScript, filePath], {
       cwd: backendDir,
-      timeout: 300000, // 5 minute timeout
+      timeout: 600000, // 10 minute timeout
     })
 
     let stderr = ""

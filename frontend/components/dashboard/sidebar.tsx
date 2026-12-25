@@ -4,17 +4,13 @@ import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { cn } from "@/lib/utils"
 import { 
-  Home, 
-  Inbox, 
   Bot, 
-  Workflow,
   BookOpen,
   Settings, 
   Activity,
 } from "lucide-react"
 
 const navItems = [
-  { name: "Overview", href: "/", icon: Home },
   { name: "Agent", href: "/agents/internal", icon: Bot },
   { name: "Knowledge Base", href: "/knowledge-base", icon: BookOpen },
 ]
@@ -31,8 +27,8 @@ export function Sidebar() {
             <Activity className="h-5 w-5 text-white" />
           </div>
           <div className="flex flex-col">
-            <span className="font-mono text-sm font-bold uppercase tracking-wider text-sidebar-foreground">LogHub</span>
-            <span className="font-mono text-xs uppercase tracking-wide text-muted-foreground">Logistics v1.0</span>
+            <span className="font-mono text-sm font-bold uppercase tracking-wider text-sidebar-foreground">MVP</span>
+            <span className="font-mono text-xs uppercase tracking-wide text-muted-foreground">Platform v1.0</span>
           </div>
         </div>
 

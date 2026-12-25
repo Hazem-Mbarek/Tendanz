@@ -117,12 +117,12 @@ export default function SettingsPage() {
                   </CardHeader>
                   <CardContent className="space-y-4">
                     <div>
-                      <Label htmlFor="system-name">Fleet Name</Label>
-                      <Input id="system-name" defaultValue="LogHub - Logistics Operations" className="mt-2" />
+                      <Label htmlFor="system-name">System Name</Label>
+                      <Input id="system-name" defaultValue="Platform MVP" className="mt-2" />
                     </div>
                     <div>
-                      <Label htmlFor="organization">Company Name</Label>
-                      <Input id="organization" defaultValue="LogHub Transportation Inc." className="mt-2" />
+                      <Label htmlFor="organization">Organization Name</Label>
+                      <Input id="organization" defaultValue="MVP Platform Inc." className="mt-2" />
                     </div>
                     <div>
                       <Label htmlFor="timezone">Service Region Timezone</Label>
@@ -156,8 +156,8 @@ export default function SettingsPage() {
                       {[
                         { name: "Shipment Alerts", desc: "Notify on shipment status changes" },
                         { name: "Delivery Updates", desc: "Real-time delivery notifications" },
-                        { name: "Maintenance Reminders", desc: "Fleet maintenance & service alerts" },
-                        { name: "System Updates", desc: "LogHub system and app notifications" },
+                        { name: "Maintenance Reminders", desc: "System maintenance & service alerts" },
+                        { name: "System Updates", desc: "Platform system and app notifications" },
                       ].map((item) => (
                         <div key={item.name} className="flex items-center justify-between p-3 rounded border border-border">
                           <div>

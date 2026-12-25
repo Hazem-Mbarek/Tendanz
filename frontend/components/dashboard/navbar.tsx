@@ -113,8 +113,8 @@ export function Navbar() {
         {/* User */}
         <div className="flex items-center gap-2">
           <div className="hidden text-right sm:block">
-            <p className="text-sm font-medium">Fleet Ops</p>
-            <p className="font-mono text-xs text-muted-foreground">ops@loghub.local</p>
+            <p className="text-sm font-medium">Operations</p>
+            <p className="font-mono text-xs text-muted-foreground">ops@platform.local</p>
           </div>
           <Avatar className="h-8 w-8 rounded-md border border-border">
             <AvatarFallback className="rounded-md bg-muted text-xs font-medium">

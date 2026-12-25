@@ -1,6 +1,6 @@
 """
 OCR Module - Fallback for scanned PDFs
-Extracts text from image-based PDFs using RapidOCR or Tesseract
+Extracts text from image-based PDFs using available OCR engines (Tesseract, etc.)
 """
 
 from pathlib import Path
@@ -20,55 +20,15 @@ class OCRProcessor:
     def _detect_ocr_engine(self) -> str:
         """Detect available OCR engine."""
         try:
-            import rapidocr
-            self.ocr_engine = "rapidocr"
-            print("[OCR] RapidOCR detected and available")
-            return "rapidocr"
+            import pytesseract
+            self.ocr_engine = "tesseract"
+            print("[OCR] Tesseract detected and available")
+            return "tesseract"
         except ImportError:
-            try:
-                import pytesseract
-                self.ocr_engine = "tesseract"
-                print("[OCR] RapidOCR not found, using Tesseract")
-                return "tesseract"
-            except ImportError:
-                self.ocr_engine = None
-                self.warnings.append("No OCR engine available (install rapidocr or pytesseract)")
-                print("[OCR] WARNING: No OCR engine available")
-                return None
-    
-    def _ocr_with_rapidocr(self, image_bytes: bytes) -> str:
-        """Extract text using RapidOCR."""
-        try:
-            from rapidocr import RapidOCR
-            import cv2
-            import numpy as np
-            
-            # Initialize RapidOCR if not already done
-            if not hasattr(self, '_rapidocr_instance'):
-                self._rapidocr_instance = RapidOCR()
-            
-            # Convert bytes to numpy array
-            nparr = np.frombuffer(image_bytes, np.uint8)
-            img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-            
-            if img is None:
-                return ""
-            
-            # Run OCR - returns RapidOCROutput namedtuple
-            result = self._rapidocr_instance(img)
-            
-            # Extract text from result
-            if result is None or result.txts is None:
-                return ""
-            
-            # result.txts is a tuple/list of text strings
-            text_lines = [txt for txt in result.txts if txt and txt.strip()]
-            
-            return "\n".join(text_lines)
-        
-        except Exception as e:
-            self.warnings.append(f"RapidOCR error: {str(e)}")
-            return ""
+            self.ocr_engine = None
+            self.warnings.append("No OCR engine available (install pytesseract)")
+            print("[OCR] WARNING: No OCR engine available")
+            return None
     
     def _ocr_with_tesseract(self, image_bytes: bytes) -> str:
         """Extract text using Tesseract."""
@@ -90,9 +50,7 @@ class OCRProcessor:
     
     def _ocr_page(self, page_image_bytes: bytes) -> str:
         """Extract text from page image using available OCR engine."""
-        if self.ocr_engine == "rapidocr":
-            return self._ocr_with_rapidocr(page_image_bytes)
-        elif self.ocr_engine == "tesseract":
+        if self.ocr_engine == "tesseract":
             return self._ocr_with_tesseract(page_image_bytes)
         else:
             self.warnings.append("No OCR engine available")
@@ -201,7 +159,7 @@ def extract_text_with_ocr(file_path: Path) -> Dict[str, Any]:
         Dict with:
         - text: Extracted text
         - success: Whether extraction succeeded
-        - extraction_method: "ocr_rapidocr", "ocr_tesseract", etc.
+        - extraction_method: "ocr_tesseract", etc.
         - warnings: Any warnings
         - pages_processed: Number of pages processed
     """
