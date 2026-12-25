@@ -39,7 +39,9 @@ class PDFIngestionPipeline:
         self.output_dir = output_dir or Path(__file__).parent.parent.parent / "pdf_extraction_output"
         self.output_dir.mkdir(parents=True, exist_ok=True)
         
-        self.file_id = f"FILE_{uuid.uuid4().hex[:8].upper()}"
+        # Use original PDF filename (without extension) as the file_id
+        pdf_filename = self.file_path.stem  # Gets filename without .pdf extension
+        self.file_id = pdf_filename
         self.document_id = f"DOC_{uuid.uuid4().hex[:8].upper()}"
         self.warnings: list = []
         self.processing_steps: list = []
@@ -185,6 +187,7 @@ class PDFIngestionPipeline:
     
     def save_output(self, result: Dict[str, Any]) -> Path:
         """Save extraction result as JSON."""
+        # Use original PDF filename (with .json extension)
         output_file = self.output_dir / f"{self.file_id}.json"
         
         # Clean the result to ensure JSON serializability

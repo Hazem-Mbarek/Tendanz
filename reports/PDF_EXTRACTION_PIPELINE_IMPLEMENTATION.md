@@ -123,7 +123,8 @@ Display Results
 
 ### Stage 7: Output & Persistence
 - **Format**: JSON (structured, queryable)
-- **Storage**: `backend/pdf_extraction_output/{FILE_ID}.json`
+- **Storage**: `backend/pdf_extraction_output/{PDF_FILENAME}.json`
+- **Naming**: Output files use the original PDF filename (e.g., `CG1SNR.json`, `CG4MRH.json`)
 - **Schema**: 
   ```
   - file metadata
