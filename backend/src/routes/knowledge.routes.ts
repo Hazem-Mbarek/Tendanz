@@ -4,7 +4,7 @@ import * as path from "path"
 import sqlite3 from "sqlite3"
 import multer from "multer"
 import type { Express } from "express"
-import { spawn } from "child_process"
+import { chunkingService } from "../services/chunking.service"
 
 const router = Router()
 
@@ -78,10 +78,10 @@ router.post("/upload", upload.single("file"), async (req: Request, res: Response
       type: "document",
     }
 
-    // Trigger PDF extraction asynchronously (don't wait for completion)
+    // Trigger PDF extraction and chunking asynchronously (don't wait for completion)
     const filePath = (req.file as any).path
-    triggerPDFExtraction(filePath).catch((error) => {
-      console.error("[KNOWLEDGE] Error triggering PDF extraction:", error)
+    triggerPDFExtractionWithChunking(filePath).catch((error) => {
+      console.error("[KNOWLEDGE] Error triggering PDF extraction with chunking:", error)
     })
 
     res.json({
@@ -563,13 +563,12 @@ router.get("/jsonl-records", async (req: Request, res: Response) => {
 })
 
 /**
- * Trigger PDF extraction asynchronously
- * Calls the Python extraction pipeline in the background
+ * Trigger PDF extraction and chunking asynchronously
  */
-function triggerPDFExtraction(filePath: string): Promise<void> {
+function triggerPDFExtractionWithChunking(filePath: string, productType: string = "auto"): Promise<void> {
   return new Promise((resolve, reject) => {
     const fileName = path.basename(filePath)
-    console.log("[KNOWLEDGE] Starting PDF extraction for:", filePath)
+    console.log("[KNOWLEDGE] Starting PDF extraction with chunking for:", filePath)
 
     // Initialize progress tracking
     extractionProgress.set(fileName, {
@@ -674,6 +673,13 @@ function triggerPDFExtraction(filePath: string): Promise<void> {
           progress: 100,
           updateTime: Date.now(),
         })
+
+        // Trigger chunking after extraction completes
+        console.log("[KNOWLEDGE] Triggering chunking after extraction...")
+        chunkingService.startChunking(filePath, productType).catch((error) => {
+          console.error("[KNOWLEDGE] Error during chunking:", error)
+        })
+
         resolve()
       } else {
         const errorMsg = `Extraction process exited with code ${code}: ${stderr}`

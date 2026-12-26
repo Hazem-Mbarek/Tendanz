@@ -4,6 +4,7 @@ import { config } from "./config"
 import chatRoutes from "./routes/chat.routes"
 import externalChatRoutes from "./routes/external-chat.routes"
 import knowledgeRoutes from "./routes/knowledge.routes"
+import chunkingRoutes from "./routes/chunking.routes"
 
 const app = express()
 
@@ -36,6 +37,7 @@ console.log("[SERVER] Registering routes...")
 app.use("/api/chat", chatRoutes)
 app.use("/api/chat/external", externalChatRoutes)
 app.use("/api/knowledge", knowledgeRoutes)
+app.use("/api/chunking", chunkingRoutes)
 
 // 404 handler
 app.use((req, res) => {
