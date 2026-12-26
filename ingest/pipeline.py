@@ -10,7 +10,9 @@ from typing import List, Dict, Tuple
 from parse import parse_pdf, compute_doc_id
 from clean import clean_parsed_doc
 from structure import structure_parsed_doc
-from chunk import chunk_structured_doc
+from chunk_hierarchical import create_hierarchical_chunks
+from group import group_chunks
+from postprocess import postprocess_chunks
 
 
 class IngestPipeline:
@@ -53,30 +55,56 @@ class IngestPipeline:
         structured_doc, parents = structure_parsed_doc(cleaned_doc)
         print(f"  Added structure to {len(structured_doc['elements'])} elements")
         
-        # Step 4: Chunk
-        print("[STEP 4] Chunking...")
-        chunks = chunk_structured_doc(structured_doc)
-        print(f"  Generated {len(chunks)} chunks")
+        # Step 4: Hierarchical Chunking
+        print("[STEP 4] Creating hierarchical chunks...")
+        chunks = create_hierarchical_chunks(structured_doc['elements'])
+        print(f"  Generated {len(chunks)} hierarchical chunks")
+        
+        # Step 5: Group/Merge chunks with same breadcrumb
+        print("[STEP 5] Merging chunks with same breadcrumb...")
+        chunks = group_chunks(chunks)
+        print(f"  After merging: {len(chunks)} chunks")
+        
+        # Step 5: Post-processing (merge, split, metadata)
+        print("[STEP 5] Post-processing chunks...")
+        doc_id = parsed_doc['doc_id']
+        source_file = Path(pdf_path).name
+        before_count = len(chunks)
+        chunks = postprocess_chunks(chunks, doc_id, source_file, product)
+        over_800_before = len([c for c in chunks if c.get("token_count", 0) > 800])
+        print(f"  After post-processing: {len(chunks)} chunks ({before_count} before)")
+        if over_800_before > 0:
+            print(f"  Warning: {over_800_before} chunks still over 800 tokens")
         
         # Save chunks
         doc_id = parsed_doc['doc_id']
-        self._save_chunks(chunks, doc_id)
+        source_file = Path(pdf_path).name
+        self._save_chunks(chunks, doc_id, source_file)
         
-        # Save parents for expansion
-        if parents:
-            self._save_parents(parents, doc_id)
+        # Note: parents file no longer created (removed per requirements)
         
         print(f"[PIPELINE] Complete. {len(chunks)} chunks ready for embedding.\n")
         
         return chunks, doc_id
     
-    def _save_chunks(self, chunks: List[Dict], doc_id: str):
-        """Save chunks to JSONL."""
+    def _save_chunks(self, chunks: List[Dict], doc_id: str, source_file: str = None):
+        """Save chunks to JSONL with doc_id and optionally with source filename."""
+        # Save with doc_id (original method)
         output_file = self.chunks_dir / f"{doc_id}_chunks.jsonl"
         with open(output_file, "w", encoding="utf-8") as f:
             for chunk in chunks:
                 f.write(json.dumps(chunk, ensure_ascii=False) + "\n")
         print(f"  Saved to {output_file}")
+        
+        # Also save with source filename if provided
+        if source_file:
+            # Remove .pdf extension and add _chunks.jsonl
+            filename_base = Path(source_file).stem
+            output_file_named = self.chunks_dir / f"{filename_base}_chunks.jsonl"
+            with open(output_file_named, "w", encoding="utf-8") as f:
+                for chunk in chunks:
+                    f.write(json.dumps(chunk, ensure_ascii=False) + "\n")
+            print(f"  Also saved to {output_file_named}")
     
     def _save_parents(self, parents: List[Dict], doc_id: str):
         """Save parent sections for expansion."""
