@@ -13,6 +13,7 @@ from structure import structure_parsed_doc
 from chunk_hierarchical import create_hierarchical_chunks
 from group import group_chunks
 from postprocess import postprocess_chunks
+from chunk_cleanup import cleanup_chunks
 
 
 class IngestPipeline:
@@ -71,6 +72,11 @@ class IngestPipeline:
         source_file = Path(pdf_path).name
         before_count = len(chunks)
         chunks = postprocess_chunks(chunks, doc_id, source_file, product)
+        
+        # Step 6: Cleanup (remove title-only, fix hierarchy)
+        print("[STEP 6] Cleaning up chunks...")
+        chunks = cleanup_chunks(chunks)
+        
         over_800_before = len([c for c in chunks if c.get("token_count", 0) > 800])
         print(f"  After post-processing: {len(chunks)} chunks ({before_count} before)")
         if over_800_before > 0:
