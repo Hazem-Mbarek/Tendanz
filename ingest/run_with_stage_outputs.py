@@ -135,6 +135,11 @@ def run_pipeline_with_outputs(pdf_path: str, product: str) -> Tuple[List[Dict], 
     print("\n[STAGE 2] Build Structure (Hierarchy)")
     structured_doc, parents = structure_parsed_doc(parsed_doc)
     print(f"  [+] Elements with structure: {len(structured_doc['elements'])}")
+    
+    # Print heading tree for verification
+    from structure import print_heading_tree
+    print_heading_tree(structured_doc, pdf_stem)
+    
     output_mgr.save_stage_2_structure(structured_doc, pdf_stem)
     
     # Stage 3: Hierarchical Chunking

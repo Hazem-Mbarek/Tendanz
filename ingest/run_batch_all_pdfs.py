@@ -29,9 +29,9 @@ def run_batch():
         pdf_path = Path("../data/knowledge/files") / pdf_name
         if pdf_path.exists():
             size_mb = pdf_path.stat().st_size / (1024*1024)
-            print(f"  ✓ {pdf_name:20} ({size_mb:6.2f} MB) → {product}")
+            print(f"  OK {pdf_name:20} ({size_mb:6.2f} MB) -> {product}")
         else:
-            print(f"  ✗ {pdf_name:20} NOT FOUND")
+            print(f"  !! {pdf_name:20} NOT FOUND")
     
     print("\n" + "=" * 80 + "\n")
     
@@ -62,20 +62,20 @@ def run_batch():
             elapsed = time.time() - pdf_start
             
             if result.returncode == 0:
-                print(f"      Status: ✓ PASS ({elapsed/60:.1f} min)\n")
+                print(f"      Status: OK PASS ({elapsed/60:.1f} min)\n")
                 results[pdf_name] = {"status": "PASS", "time": elapsed}
             else:
-                print(f"      Status: ✗ FAIL (exit code {result.returncode})")
+                print(f"      Status: FAIL (exit code {result.returncode})")
                 print(f"      Error: {result.stderr[:200]}\n")
                 results[pdf_name] = {"status": "FAIL", "time": elapsed}
                 
         except subprocess.TimeoutExpired:
             elapsed = time.time() - pdf_start
-            print(f"      Status: ✗ TIMEOUT ({elapsed/60:.1f} min)\n")
+            print(f"      Status: TIMEOUT ({elapsed/60:.1f} min)\n")
             results[pdf_name] = {"status": "TIMEOUT", "time": elapsed}
         except Exception as e:
             elapsed = time.time() - pdf_start
-            print(f"      Status: ✗ ERROR: {str(e)[:100]}\n")
+            print(f"      Status: ERROR: {str(e)[:100]}\n")
             results[pdf_name] = {"status": "ERROR", "time": elapsed}
     
     total_elapsed = time.time() - start_time
@@ -89,7 +89,7 @@ def run_batch():
     for pdf_name, result in results.items():
         status = result["status"]
         time_min = result["time"] / 60
-        symbol = "✓" if status == "PASS" else "✗"
+        symbol = "OK" if status == "PASS" else "!!"
         print(f"  {symbol} {pdf_name:20} {status:10} ({time_min:6.1f} min)")
     
     passed = sum(1 for r in results.values() if r["status"] == "PASS")
@@ -101,11 +101,11 @@ def run_batch():
     # Output locations
     print("\nOutput Locations:")
     print(f"  Root: pipeline_outputs/")
-    print(f"  ├─ stage_1_extraction/     (JSON)")
-    print(f"  ├─ stage_2_structure/      (JSON)")
-    print(f"  ├─ stage_3_chunks/         (JSONL)")
-    print(f"  ├─ stage_4_merged/         (JSONL)")
-    print(f"  └─ stage_5_final/          (JSONL)")
+    print(f"  |-- stage_1_extraction/     (JSON)")
+    print(f"  |-- stage_2_structure/      (JSON)")
+    print(f"  |-- stage_3_chunks/         (JSONL)")
+    print(f"  |-- stage_4_merged/         (JSONL)")
+    print(f"  |-- stage_5_final/          (JSONL)")
     
     print(f"\nEnd time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print("=" * 80 + "\n")
