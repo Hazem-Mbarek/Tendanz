@@ -26,7 +26,6 @@ class PDFJSONEncoder(json.JSONEncoder):
 
 
 from pdf_inspection import validate_and_inspect
-from classification import classify_document
 from parser import extract_text
 from tables import extract_tables_from_pdf
 from structure import detect_structure
@@ -152,26 +151,8 @@ class PDFIngestionPipeline:
             self.logger.step_failed(3, "Text Extraction", str(e))
             return False, result
         
-        # STEP 4: Classify document
-        self.logger.step_start(4, "Classification", "Analyzing document category, type, and language")
-        try:
-            classification = classify_document(extracted_text)
-            
-            category = classification.get('category', {})
-            doc_type = classification.get('document_type', {})
-            language = classification.get('language', 'unknown')
-            
-            details = (f"Category: {category.get('value', 'N/A')} ({category.get('confidence', 'N/A')}) | "
-                      f"Type: {doc_type.get('value', 'N/A')} ({doc_type.get('confidence', 'N/A')}) | "
-                      f"Language: {language}")
-            self.logger.step_success(4, "Classification", details)
-            
-        except Exception as e:
-            self.logger.step_warning(4, "Classification", f"Classification failed: {str(e)}")
-            classification = {}
-        
-        # STEP 5: Detect structure
-        self.logger.step_start(5, "Structure Detection", "Finding headings, sections, and blocks")
+        # STEP 4: Structure Detection
+        self.logger.step_start(4, "Structure Detection", "Finding headings, sections, and blocks")
         try:
             structure_result = detect_structure(extracted_text)
             
@@ -186,8 +167,8 @@ class PDFIngestionPipeline:
             self.logger.step_warning(5, "Structure Detection", f"Structure detection failed: {str(e)}")
             structure_result = {}
         
-        # STEP 6: Extract tables
-        self.logger.step_start(6, "Table Extraction", "Processing tables with structured extraction")
+        # STEP 5: Table Extraction
+        self.logger.step_start(5, "Table Extraction", "Processing tables with structured extraction")
         try:
             table_result = extract_tables_from_pdf(self.file_path)
             
@@ -217,10 +198,6 @@ class PDFIngestionPipeline:
                 "title": result["file"].get("pdf_metadata", {}).get("title", "Unknown"),
                 "document_reference": "TBD",
                 "version": "1.0",
-                "language": classification.get("language", "unknown"),
-                "category": classification.get("category", {}),
-                "document_type": classification.get("document_type", {}),
-                "coverage_completeness": classification.get("coverage_completeness", "unknown"),
                 "source_pdf_pages": list(range(1, result["file"]["page_count"] + 1)),
                 "extraction_timestamp": datetime.now().isoformat(),
                 "raw_text": extraction_result["text"],

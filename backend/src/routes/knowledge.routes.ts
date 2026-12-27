@@ -3,6 +3,7 @@ import * as fs from "fs"
 import * as path from "path"
 import sqlite3 from "sqlite3"
 import multer from "multer"
+import { spawn } from "child_process"
 import type { Express } from "express"
 import { chunkingService } from "../services/chunking.service"
 
@@ -18,19 +19,21 @@ declare global {
 }
 
 /**
- * Track extraction progress for each file
+ * Track extraction + chunking progress for each file
  * Maps fileId -> { step, progress, status, message }
+ * Progress: 0-50 = extraction, 50-100 = chunking
  */
 const extractionProgress = new Map<string, {
   fileId: string
   fileName: string
-  status: 'pending' | 'validating' | 'extracting' | 'classifying' | 'structuring' | 'tables' | 'complete' | 'failed'
+  status: 'pending' | 'validating' | 'extracting' | 'classifying' | 'structuring' | 'tables' | 'chunking' | 'complete' | 'failed'
   currentStep: string
-  progress: number // 0-100
+  progress: number // 0-100 (0-50 extraction, 50-100 chunking)
   message: string
   startTime: number
   updateTime: number
   error?: string
+  phase?: 'extraction' | 'chunking' // which phase we're in
 }>()
 
 // Configure multer for file uploads
@@ -112,20 +115,30 @@ router.get("/files", async (req: Request, res: Response) => {
     }
 
     const files = fs.readdirSync(filesDir)
-    const fileList = files.map((filename) => {
+    const fileMap = new Map<string, any>() // Deduplicate by filename
+    
+    files.forEach((filename) => {
+      // Only include PDF files
+      if (!filename.toLowerCase().endsWith('.pdf')) {
+        return
+      }
+      
       const filePath = path.join(filesDir, filename)
       const stat = fs.statSync(filePath)
       
-      return {
+      fileMap.set(filename, {
         id: filename,
         name: filename,  // Use filename as-is (no timestamp prefix anymore)
         size: `${(stat.size / 1024 / 1024).toFixed(2)} MB`,
         lastUpdated: new Date(stat.mtime).toLocaleString(),
         type: "document",
-      }
+      })
     })
 
+    const fileList = Array.from(fileMap.values())
+
     console.log("[KNOWLEDGE] Loaded", fileList.length, "files from knowledge base")
+    console.log("[KNOWLEDGE] File IDs:", fileList.map(f => f.id))
 
     res.json({
       success: true,
@@ -145,79 +158,80 @@ router.get("/files", async (req: Request, res: Response) => {
 router.get("/extraction-progress/:fileId", (req: Request, res: Response) => {
   try {
     const { fileId } = req.params
-    console.log("[KNOWLEDGE] Getting extraction progress for:", fileId)
     
     const progress = extractionProgress.get(fileId)
     
     if (progress) {
-      // Return in-memory progress if available
-      return res.json({
+      // Return in-memory progress
+      const response = {
         success: true,
         status: progress.status,
         progress: progress.progress,
         currentStep: progress.currentStep,
         message: progress.message,
         error: progress.error,
-      })
+        isComplete: progress.status === 'complete' || progress.status === 'failed', // Signal to stop polling
+      }
+      
+      // Log only on status changes (not every poll)
+      if (progress.status === 'complete' || progress.status === 'failed') {
+        console.log(`[KNOWLEDGE] Extraction ${progress.status} for: ${fileId}`)
+      }
+      
+      // Auto-cleanup completed/failed entries after 1 minute
+      if (progress.status === 'complete' || progress.status === 'failed') {
+        setTimeout(() => {
+          extractionProgress.delete(fileId)
+          console.log(`[KNOWLEDGE] Cleaned up progress record for: ${fileId}`)
+        }, 60000) // 1 minute
+      }
+      
+      return res.json(response)
     }
     
-    // Check if extraction output exists for this file
-    const extractionOutputDir = path.resolve(__dirname, "../../..", "backend/pdf_extraction_output")
+    // Check if chunking output exists for this file
+    const chunksDir = path.resolve(__dirname, "../../..", "data/chunks")
     
-    if (fs.existsSync(extractionOutputDir)) {
-      const extractionFiles = fs.readdirSync(extractionOutputDir)
+    if (fs.existsSync(chunksDir)) {
+      const chunkFiles = fs.readdirSync(chunksDir)
+      const fileNameWithoutExt = path.basename(fileId, ".pdf")
       
-      // Look for a recent extraction file (created in the last 5 minutes)
-      const fiveMinutesAgo = Date.now() - (5 * 60 * 1000)
-      
-      for (const file of extractionFiles.sort().reverse()) {
-        if (!file.endsWith('.json')) continue
-        
-        const filePath = path.join(extractionOutputDir, file)
-        try {
-          const stat = fs.statSync(filePath)
-          
-          // Check if file was created recently
-          if (stat.mtime.getTime() > fiveMinutesAgo) {
-            const extractionData = JSON.parse(fs.readFileSync(filePath, 'utf-8'))
-            
-            if (extractionData.status === 'success') {
-              console.log("[KNOWLEDGE] Found completed extraction for:", file)
-              return res.json({
-                success: true,
-                status: 'complete',
-                progress: 100,
-                currentStep: 'Complete',
-                message: 'Extraction complete',
-              })
-            }
-          }
-        } catch (e) {
-          // Skip invalid files
-          continue
+      // Look for chunks file matching this PDF
+      for (const file of chunkFiles) {
+        if (file.includes(fileNameWithoutExt) && file.endsWith("_chunks.jsonl")) {
+          console.log(`[KNOWLEDGE] Found chunks for: ${fileId}`)
+          return res.json({
+            success: true,
+            status: 'complete',
+            progress: 100,
+            currentStep: 'Complete',
+            message: 'Extraction and chunking complete',
+            isComplete: true, // Signal to stop polling
+          })
         }
       }
     }
     
-    // No extraction found in memory or on disk - still pending/not started
+    // No progress record or output found - not started yet
     res.json({
       success: true,
       status: 'pending',
       progress: 5,
-      currentStep: 'Validating PDF',
+      currentStep: 'Waiting to start',
       message: 'Extraction not yet started',
+      isComplete: false,
     })
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error)
     console.error("[KNOWLEDGE] Error getting extraction progress:", errorMessage)
     
-    // Don't return 500 - return a valid response so fetch doesn't fail
     res.json({
       success: true,
       status: 'pending',
       progress: 5,
       currentStep: 'Error checking status',
       message: `Error: ${errorMessage}`,
+      isComplete: false,
     })
   }
 })
@@ -563,12 +577,37 @@ router.get("/jsonl-records", async (req: Request, res: Response) => {
 })
 
 /**
+ * Determine product type from PDF filename
+ */
+function getProductTypeFromFilename(filename: string): string {
+  const lowerName = filename.toLowerCase()
+  
+  if (lowerName.includes("cg1") || lowerName.includes("snr")) {
+    return "santé SNR"
+  } else if (lowerName.includes("cg2") || lowerName.includes("sr")) {
+    return "santé SR"
+  } else if (lowerName.includes("cg3") || lowerName.includes("auto")) {
+    return "auto"
+  } else if (lowerName.includes("cg4") || lowerName.includes("mrh")) {
+    return "MRH"
+  }
+  
+  return "auto" // default
+}
+
+/**
  * Trigger PDF extraction and chunking asynchronously
  */
-function triggerPDFExtractionWithChunking(filePath: string, productType: string = "auto"): Promise<void> {
+function triggerPDFExtractionWithChunking(filePath: string, productType?: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const fileName = path.basename(filePath)
+    const fileNameWithoutExt = path.basename(filePath, ".pdf")
+    
+    // Auto-detect product type from filename if not provided
+    const detectedProductType = productType || getProductTypeFromFilename(fileName)
+    
     console.log("[KNOWLEDGE] Starting PDF extraction with chunking for:", filePath)
+    console.log("[KNOWLEDGE] Product type:", detectedProductType)
 
     // Initialize progress tracking
     extractionProgress.set(fileName, {
@@ -576,10 +615,11 @@ function triggerPDFExtractionWithChunking(filePath: string, productType: string 
       fileName: fileName,
       status: 'validating',
       currentStep: 'Validating PDF',
-      progress: 5,
+      progress: 2,
       message: 'Checking file validity',
       startTime: Date.now(),
       updateTime: Date.now(),
+      phase: 'extraction',
     })
 
     // Build path to Python script
@@ -596,7 +636,7 @@ function triggerPDFExtractionWithChunking(filePath: string, productType: string 
     let stderr = ""
     let stdout = ""
 
-    pythonProcess.stdout?.on("data", (data) => {
+    pythonProcess.stdout?.on("data", (data: Buffer) => {
       stdout += data.toString()
       const output = data.toString()
       console.log("[EXTRACTION-STDOUT]", output)
@@ -607,7 +647,7 @@ function triggerPDFExtractionWithChunking(filePath: string, productType: string 
           ...extractionProgress.get(fileName)!,
           status: 'validating',
           currentStep: 'Validating PDF',
-          progress: 10,
+          progress: 5,
           message: 'Validating PDF file',
           updateTime: Date.now(),
         })
@@ -616,7 +656,7 @@ function triggerPDFExtractionWithChunking(filePath: string, productType: string 
           ...extractionProgress.get(fileName)!,
           status: 'extracting',
           currentStep: 'Extracting text',
-          progress: 30,
+          progress: 15,
           message: 'Extracting text from PDF',
           updateTime: Date.now(),
         })
@@ -625,7 +665,7 @@ function triggerPDFExtractionWithChunking(filePath: string, productType: string 
           ...extractionProgress.get(fileName)!,
           status: 'classifying',
           currentStep: 'Classifying document',
-          progress: 50,
+          progress: 25,
           message: 'Analyzing document type and category',
           updateTime: Date.now(),
         })
@@ -634,7 +674,7 @@ function triggerPDFExtractionWithChunking(filePath: string, productType: string 
           ...extractionProgress.get(fileName)!,
           status: 'structuring',
           currentStep: 'Detecting structure',
-          progress: 65,
+          progress: 33,
           message: 'Finding headings and sections',
           updateTime: Date.now(),
         })
@@ -643,41 +683,77 @@ function triggerPDFExtractionWithChunking(filePath: string, productType: string 
           ...extractionProgress.get(fileName)!,
           status: 'tables',
           currentStep: 'Extracting tables',
-          progress: 80,
+          progress: 40,
           message: 'Processing tables',
           updateTime: Date.now(),
         })
       } else if (output.includes("EXTRACTION COMPLETE")) {
         extractionProgress.set(fileName, {
           ...extractionProgress.get(fileName)!,
-          status: 'complete',
-          currentStep: 'Complete',
-          progress: 100,
-          message: 'Extraction finished successfully',
+          status: 'extracting',
+          currentStep: 'Extraction complete',
+          progress: 50,
+          message: 'Extraction finished, starting chunking...',
           updateTime: Date.now(),
         })
       }
     })
 
-    pythonProcess.stderr?.on("data", (data) => {
+    pythonProcess.stderr?.on("data", (data: Buffer) => {
       stderr += data.toString()
       console.log("[EXTRACTION-STDERR]", data.toString())
     })
 
-    pythonProcess.on("close", (code) => {
+    pythonProcess.on("close", (code: number) => {
       if (code === 0) {
         console.log("[KNOWLEDGE] PDF extraction completed successfully")
         extractionProgress.set(fileName, {
           ...extractionProgress.get(fileName)!,
-          status: 'complete',
-          progress: 100,
+          status: 'chunking',
+          currentStep: 'Starting chunking',
+          progress: 50,
+          message: 'Starting hierarchical chunking phase...',
+          phase: 'chunking',
           updateTime: Date.now(),
         })
 
         // Trigger chunking after extraction completes
         console.log("[KNOWLEDGE] Triggering chunking after extraction...")
-        chunkingService.startChunking(filePath, productType).catch((error) => {
+        
+        chunkingService.startChunking(filePath, detectedProductType, (progress: number, step: string) => {
+          // Map chunking progress (0-100) to 50-100 range
+          const totalProgress = 50 + (progress * 0.5)
+          extractionProgress.set(fileName, {
+            ...extractionProgress.get(fileName)!,
+            status: totalProgress === 100 ? 'complete' : 'chunking',
+            currentStep: step,
+            progress: totalProgress,
+            message: step,
+            phase: 'chunking',
+            updateTime: Date.now(),
+          })
+        }).then(() => {
+          console.log("[KNOWLEDGE] Chunking completed successfully")
+          extractionProgress.set(fileName, {
+            ...extractionProgress.get(fileName)!,
+            status: 'complete',
+            currentStep: 'Complete',
+            progress: 100,
+            message: 'File extraction and chunking finished successfully',
+            phase: 'chunking',
+            updateTime: Date.now(),
+          })
+        }).catch((error) => {
           console.error("[KNOWLEDGE] Error during chunking:", error)
+          extractionProgress.set(fileName, {
+            ...extractionProgress.get(fileName)!,
+            status: 'failed',
+            currentStep: 'Chunking failed',
+            progress: 50,
+            message: `Chunking error: ${error.message}`,
+            phase: 'chunking',
+            updateTime: Date.now(),
+          })
         })
 
         resolve()
@@ -695,7 +771,7 @@ function triggerPDFExtractionWithChunking(filePath: string, productType: string 
       }
     })
 
-    pythonProcess.on("error", (error) => {
+    pythonProcess.on("error", (error: Error) => {
       console.error("[KNOWLEDGE] Failed to start extraction process:", error)
       extractionProgress.set(fileName, {
         ...extractionProgress.get(fileName)!,

@@ -1,11 +1,14 @@
 """
-Step 4: Rebuild document structure
+Step 2: Build Hierarchy
 Infers heading levels from parser output.
 Produces breadcrumbs and section tags.
 """
 
 import re
+import logging
 from typing import List, Dict, Any, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 
 class StructureBuilder:
@@ -53,7 +56,7 @@ class StructureBuilder:
             return 4
         
         # Default based on element type
-        if elem_type == "heading" or elem_type == "title":
+        if elem_type == "heading" or elem_type == "title" or elem_type == "section_header":
             return 2  # Default heading to level 2
         
         return 4  # Paragraph is level 4 (content)
@@ -150,7 +153,10 @@ class StructureBuilder:
         return structured, parents
 
 
-def structure_parsed_doc(parsed_doc: Dict) -> Tuple[Dict, List[Dict]]:
+def structure_parsed_doc(
+    parsed_doc: Dict,
+    skip_if_structured: bool = True,
+) -> Tuple[Dict, List[Dict]]:
     """
     Add structure to parsed document.
     Returns (structured_doc, parents_list)
@@ -182,6 +188,6 @@ if __name__ == "__main__":
         "elements": test_elements,
     }
     
-    structured, parents = structure_parsed_doc(test_doc)
+    structured, parents, diag = structure_parsed_doc(test_doc)
     for elem in structured["elements"]:
         print(f"L{elem['level']} | {elem['breadcrumb'][:40]} | {elem['text'][:40]}")

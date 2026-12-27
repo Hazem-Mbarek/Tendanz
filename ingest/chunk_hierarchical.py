@@ -193,7 +193,7 @@ class HierarchicalChunker:
         current_tokens = 0
         
         for para in paragraphs:
-            para_tokens = self.count_tokens(para)
+            para_tokens = count_tokens(para)
             
             if current_tokens + para_tokens > self.TOKEN_HARD_MAX:
                 # Save current chunk if not empty
@@ -204,9 +204,10 @@ class HierarchicalChunker:
                         "type": chunk_type,
                         "breadcrumb": breadcrumb,
                         "text": chunk_text,
-                        "token_count": self.count_tokens(chunk_text),
+                        "token_count": count_tokens(chunk_text),
                         "page_start": page,
                         "page_end": page,
+                        "tokenizer_model": get_tokenizer_model_name(),
                     })
                 
                 # If paragraph itself is huge, split at sentences
@@ -216,7 +217,7 @@ class HierarchicalChunker:
                     group_tokens = 0
                     
                     for sent in sentences:
-                        sent_tokens = self.count_tokens(sent)
+                        sent_tokens = count_tokens(sent)
                         if group_tokens + sent_tokens > self.TOKEN_HARD_MAX:
                             if sentence_groups:
                                 chunk_text = f"{breadcrumb}\n" + ' '.join(sentence_groups)
@@ -225,9 +226,10 @@ class HierarchicalChunker:
                                     "type": chunk_type,
                                     "breadcrumb": breadcrumb,
                                     "text": chunk_text,
-                                    "token_count": self.count_tokens(chunk_text),
+                                    "token_count": count_tokens(chunk_text),
                                     "page_start": page,
                                     "page_end": page,
+                                    "tokenizer_model": get_tokenizer_model_name(),
                                 })
                             sentence_groups = [sent]
                             group_tokens = sent_tokens
@@ -242,9 +244,10 @@ class HierarchicalChunker:
                             "type": chunk_type,
                             "breadcrumb": breadcrumb,
                             "text": chunk_text,
-                            "token_count": self.count_tokens(chunk_text),
+                            "token_count": count_tokens(chunk_text),
                             "page_start": page,
                             "page_end": page,
+                            "tokenizer_model": get_tokenizer_model_name(),
                         })
                     
                     current_parts = []
@@ -265,9 +268,10 @@ class HierarchicalChunker:
                 "type": chunk_type,
                 "breadcrumb": breadcrumb,
                 "text": chunk_text,
-                "token_count": self.count_tokens(chunk_text),
+                "token_count": count_tokens(chunk_text),
                 "page_start": page,
                 "page_end": page,
+                "tokenizer_model": get_tokenizer_model_name(),
             })
         
         return chunks
@@ -302,7 +306,7 @@ class HierarchicalChunker:
         current_tokens = 0
         
         for row in rows:
-            row_tokens = self.count_tokens(row)
+            row_tokens = count_tokens(row)
             
             if current_tokens + row_tokens > self.TOKEN_HARD_MAX:
                 if current_rows:
@@ -312,9 +316,10 @@ class HierarchicalChunker:
                         "type": "table",
                         "breadcrumb": breadcrumb,
                         "text": chunk_text,
-                        "token_count": self.count_tokens(chunk_text),
+                        "token_count": count_tokens(chunk_text),
                         "page_start": page,
                         "page_end": page,
+                        "tokenizer_model": get_tokenizer_model_name(),
                     })
                 
                 current_rows = [row]
@@ -331,9 +336,10 @@ class HierarchicalChunker:
                 "type": "table",
                 "breadcrumb": breadcrumb,
                 "text": chunk_text,
-                "token_count": self.count_tokens(chunk_text),
+                "token_count": count_tokens(chunk_text),
                 "page_start": page,
                 "page_end": page,
+                "tokenizer_model": get_tokenizer_model_name(),
             })
         
         return chunks
@@ -425,140 +431,6 @@ class HierarchicalChunker:
                 rows.append(" | ".join(row_parts))
         
         return "\n".join(rows) if rows else "[Empty table]"
-    
-    def _split_large_chunk(self, breadcrumb: str, body_text: str, chunk_type: str, page: int) -> List[Dict]:
-        """
-        Split a large chunk (>800 tokens) at paragraph or sentence boundaries.
-        Repeat exclusion lead-in in each piece if applicable.
-        """
-        # Split at paragraphs first
-        paragraphs = [p.strip() for p in body_text.split('\n\n') if p.strip()]
-        
-        if not paragraphs:
-            # Single line, can't split
-            return [{
-                "chunk_id": self.chunk_id(),
-                "breadcrumb": breadcrumb,
-                "text": f"{breadcrumb}\n\n{body_text}",
-                "type": chunk_type,
-                "token_count": count_tokens(f"{breadcrumb}\n\n{body_text}"),
-                "page_start": page,
-                "page_end": page,
-                "tokenizer_model": get_tokenizer_model_name(),
-            }]
-        
-        # Extract exclusion lead-in if applicable
-        exclusion_lead_in = ""
-        if chunk_type == "exclusion" and paragraphs:
-            first = paragraphs[0]
-            if ':' in first:
-                parts = first.split(':', 1)
-                exclusion_lead_in = parts[0] + ":"
-        
-        # Group paragraphs into chunks
-        chunks = []
-        current_paras = []
-        current_tokens = 0
-        
-        for para in paragraphs:
-            # Estimate tokens for this paragraph
-            para_tokens = count_tokens(para)
-            
-            # Check if adding this paragraph would exceed limit
-            # Account for breadcrumb and separators
-            test_text = f"{breadcrumb}\n\n" + "\n\n".join(current_paras + [para])
-            test_tokens = count_tokens(test_text)
-            
-            if test_tokens > self.TOKEN_HARD_MAX and current_paras:
-                # Save current chunk
-                chunk_text = f"{breadcrumb}\n\n" + "\n\n".join(current_paras)
-                chunks.append({
-                    "chunk_id": self.chunk_id(),
-                    "breadcrumb": breadcrumb,
-                    "text": chunk_text,
-                    "type": chunk_type,
-                    "token_count": count_tokens(chunk_text),
-                    "page_start": page,
-                    "page_end": page,
-                    "tokenizer_model": get_tokenizer_model_name(),
-                })
-                
-                # Start new chunk
-                if exclusion_lead_in and para != exclusion_lead_in:
-                    current_paras = [exclusion_lead_in, para]
-                else:
-                    current_paras = [para]
-            else:
-                current_paras.append(para)
-        
-        # Save final chunk
-        if current_paras:
-            chunk_text = f"{breadcrumb}\n\n" + "\n\n".join(current_paras)
-            chunks.append({
-                "chunk_id": self.chunk_id(),
-                "breadcrumb": breadcrumb,
-                "text": chunk_text,
-                "type": chunk_type,
-                "token_count": count_tokens(chunk_text),
-                "page_start": page,
-                "page_end": page,
-                "tokenizer_model": get_tokenizer_model_name(),
-            })
-        
-        return chunks
-    
-    def _split_table_chunk(self, breadcrumb: str, body_text: str, page: int) -> List[Dict]:
-        """Split table chunk at rows if >800 tokens."""
-        rows = body_text.split('\n')
-        if not rows:
-            return [{
-                "chunk_id": self.chunk_id(),
-                "breadcrumb": breadcrumb,
-                "text": f"{breadcrumb}\n\n{body_text}",
-                "type": "table",
-                "token_count": count_tokens(f"{breadcrumb}\n\n{body_text}"),
-                "page_start": page,
-                "page_end": page,
-                "tokenizer_model": get_tokenizer_model_name(),
-            }]
-        
-        chunks = []
-        current_rows = []
-        
-        for row in rows:
-            test_text = f"{breadcrumb}\n\n" + "\n".join(current_rows + [row])
-            if count_tokens(test_text) > self.TOKEN_HARD_MAX and current_rows:
-                # Save current chunk
-                chunk_text = f"{breadcrumb}\n\n" + "\n".join(current_rows)
-                chunks.append({
-                    "chunk_id": self.chunk_id(),
-                    "breadcrumb": breadcrumb,
-                    "text": chunk_text,
-                    "type": "table",
-                    "token_count": count_tokens(chunk_text),
-                    "page_start": page,
-                    "page_end": page,
-                    "tokenizer_model": get_tokenizer_model_name(),
-                })
-                current_rows = [row]
-            else:
-                current_rows.append(row)
-        
-        # Final chunk
-        if current_rows:
-            chunk_text = f"{breadcrumb}\n\n" + "\n".join(current_rows)
-            chunks.append({
-                "chunk_id": self.chunk_id(),
-                "breadcrumb": breadcrumb,
-                "text": chunk_text,
-                "type": "table",
-                "token_count": count_tokens(chunk_text),
-                "page_start": page,
-                "page_end": page,
-                "tokenizer_model": get_tokenizer_model_name(),
-            })
-        
-        return chunks
 
 
 def create_hierarchical_chunks(structured_elements: List[Dict]) -> List[Dict]:

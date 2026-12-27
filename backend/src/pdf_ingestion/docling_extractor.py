@@ -21,16 +21,71 @@ class DoclingExtractor:
     Implements Phase 1-3 from plan.md.
     """
     
-    def __init__(self, file_path: Path):
+    def __init__(self, file_path: Path, ocr_enabled: bool = False):
         self.file_path = Path(file_path)
         self.pdf_name = self.file_path.stem  # Filename without extension
         self.warnings: List[str] = []
+        self.ocr_enabled = ocr_enabled
         
         try:
             from docling.document_converter import DocumentConverter
-            self.converter = DocumentConverter()
+            from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
+            from docling.datamodel.pipeline_options import ThreadedPdfPipelineOptions
+            from docling.datamodel.base_models import InputFormat
+            from docling.document_converter import PdfFormatOption
+            from docling.pipeline.standard_pdf_pipeline import StandardPdfPipeline
+            from docling.pipeline.threaded_standard_pdf_pipeline import ThreadedStandardPdfPipeline
+            
+            # Detect GPU
+            device = self._detect_gpu()
+            
+            # Configure pipeline - choose based on OCR setting
+            accelerator_options = AcceleratorOptions(device=device)
+            pipeline_options = ThreadedPdfPipelineOptions(
+                accelerator_options=accelerator_options,
+                layout_batch_size=64 if device == AcceleratorDevice.CUDA else 4,
+                table_batch_size=4,
+            )
+            
+            # Choose pipeline based on OCR flag
+            if ocr_enabled:
+                pipeline_options.ocr_batch_size = 64 if device == AcceleratorDevice.CUDA else 4
+                pipeline_cls = ThreadedStandardPdfPipeline
+                self.warnings.append(f"OCR enabled - using ThreadedStandardPdfPipeline")
+            else:
+                pipeline_cls = StandardPdfPipeline
+                self.warnings.append(f"OCR disabled - using StandardPdfPipeline (no-OCR)")
+            
+            # Create converter
+            self.converter = DocumentConverter(
+                format_options={
+                    InputFormat.PDF: PdfFormatOption(
+                        pipeline_cls=pipeline_cls,
+                        pipeline_options=pipeline_options,
+                    )
+                }
+            )
+        except ImportError as e:
+            raise ImportError(f"Docling not installed. Install with: pip install docling ({e})")
+    
+    def _detect_gpu(self):
+        """Detect if CUDA/GPU is available."""
+        try:
+            from docling.datamodel.accelerator_options import AcceleratorDevice
+            import torch
+            if torch.cuda.is_available():
+                device_name = torch.cuda.get_device_name(0)
+                cuda_version = torch.version.cuda
+                print(f"[GPU] CUDA detected: {device_name} (CUDA {cuda_version})")
+                return AcceleratorDevice.CUDA
         except ImportError:
-            raise ImportError("Docling not installed. Install with: pip install docling")
+            pass
+        except Exception as e:
+            print(f"[GPU] Error detecting CUDA: {e}")
+        
+        print(f"[GPU] Using CPU")
+        from docling.datamodel.accelerator_options import AcceleratorDevice
+        return AcceleratorDevice.CPU
     
     def process(self) -> Tuple[bool, Optional[Path], Dict[str, Any]]:
         """
@@ -56,6 +111,8 @@ class DoclingExtractor:
         """
         try:
             print(f"[DOCLING] Converting {self.file_path.name}...")
+            print(f"[DOCLING] OCR mode: {'ENABLED' if self.ocr_enabled else 'DISABLED (no-OCR)'}")
+            print(f"[DOCLING] Pipeline: {self.warnings[-1] if self.warnings else 'Unknown'}")
             
             # Convert using Docling
             result = self.converter.convert(str(self.file_path))

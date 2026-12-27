@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import { motion } from "framer-motion"
 import { Card, CardContent, CardHeader } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -39,6 +39,7 @@ export function RAGFiles() {
   const [isUploading, setIsUploading] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [extractingIds, setExtractingIds] = useState<Set<string>>(new Set())
+  const lastFetchRef = useRef<number>(0)
 
   // Fetch files on mount
   useEffect(() => {
@@ -92,12 +93,19 @@ export function RAGFiles() {
   }, [extractingIds, files])
 
   const fetchFiles = async () => {
+    // Prevent concurrent fetches - only allow one every 1 second
+    const now = Date.now()
+    if (now - lastFetchRef.current < 1000) {
+      return
+    }
+    lastFetchRef.current = now
+
     try {
       setIsLoading(true)
       const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:5000"
       console.log("[DEBUG] Fetching files from:", backendUrl)
       
-      const response = await fetch(`${backendUrl}/api/knowledge/files`)
+      const response = await fetch(`${backendUrl}/api/knowledge/files?t=${now}`)
       
       if (!response.ok) {
         console.error("[DEBUG] Response not OK:", response.status, response.statusText)
@@ -107,7 +115,18 @@ export function RAGFiles() {
       const data = await response.json()
       
       if (data.success) {
-        setFiles(data.files)
+        // Log received files for debugging
+        console.log("[DEBUG] Received files from backend:", data.files.map((f: RAGFile) => f.id))
+        
+        // Deduplicate files in frontend as well (belt and suspenders)
+        const fileMap = new Map<string, RAGFile>()
+        data.files.forEach((file: RAGFile) => {
+          fileMap.set(file.id, file)
+        })
+        const uniqueFiles = Array.from(fileMap.values())
+        
+        console.log("[DEBUG] After deduplication:", uniqueFiles.map((f: RAGFile) => f.id))
+        setFiles(uniqueFiles)
         
         // Check extraction status for files that were extracting
         if (extractingIds.size > 0) {
@@ -167,7 +186,13 @@ export function RAGFiles() {
         if (data.success) {
           // Add new file to list with pending extraction status
           const newFile = { ...data.file, extractionStatus: "processing" as const }
-          setFiles((prev) => [newFile, ...prev])
+          setFiles((prev) => {
+            // Deduplicate: use Map to ensure unique IDs
+            const fileMap = new Map<string, RAGFile>()
+            prev.forEach(f => fileMap.set(f.id, f))
+            fileMap.set(newFile.id, newFile)
+            return Array.from(fileMap.values())
+          })
           
           // Track this file as being extracted
           setExtractingIds((prev) => new Set([...prev, data.file.id]))
@@ -264,10 +289,13 @@ export function RAGFiles() {
           files.map((file, index) => {
             const Icon = fileTypeIcons[file.type]
             const colorClass = fileTypeColors[file.type]
+            // Create a truly unique key: use both id and position to ensure no duplicates
+            // even if the same file appears multiple times in the array
+            const uniqueKey = `${file.id}-${index}`
 
             return (
               <motion.div
-                key={file.id}
+                key={uniqueKey}
                 initial={{ opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: index * 0.05 }}

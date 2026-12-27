@@ -39,7 +39,7 @@ def main():
         print(f"\n{pdf_name:20} ", end="", flush=True)
         
         try:
-            extractor = DoclingExtractor(pdf_path, output_dir)
+            extractor = DoclingExtractor(pdf_path, ocr_enabled=False)  # ← NO OCR
             success, output_path, extraction_result = extractor.process()
             
             if success:

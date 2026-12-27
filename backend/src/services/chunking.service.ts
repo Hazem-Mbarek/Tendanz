@@ -35,7 +35,8 @@ class ChunkingService {
    */
   async startChunking(
     pdfPath: string,
-    productType: string = "auto"
+    productType: string = "auto",
+    onProgress?: (progress: number, step: string) => void
   ): Promise<{ success: boolean; message: string; outputFile?: string; error?: string }> {
     try {
       const fileName = path.basename(pdfPath, ".pdf")
@@ -45,13 +46,27 @@ class ChunkingService {
       this.chunkingProgress.set(fileName, {
         fileId: fileName,
         status: "chunking",
-        progress: 10,
+        progress: 5,
         currentStep: "Initializing chunking",
         message: "Starting hierarchical chunking process",
       })
+      onProgress?.(5, "Initializing chunking")
 
-      // Run Python chunking pipeline
-      const result = await this.runChunkingPipeline(pdfPath, productType)
+      // Run Python chunking pipeline with progress callback
+      const result = await this.runChunkingPipeline(
+        pdfPath,
+        productType,
+        (progress: number, step: string) => {
+          this.chunkingProgress.set(fileName, {
+            fileId: fileName,
+            status: progress === 100 ? "complete" : "chunking",
+            progress,
+            currentStep: step,
+            message: step,
+          })
+          onProgress?.(progress, step)
+        }
+      )
 
       if (result.success) {
         this.chunkingProgress.set(fileName, {
@@ -61,6 +76,7 @@ class ChunkingService {
           currentStep: "Complete",
           message: `Successfully generated ${result.chunkCount} chunks`,
         })
+        onProgress?.(100, `Complete: ${result.chunkCount} chunks generated`)
 
         return {
           success: true,
@@ -73,7 +89,7 @@ class ChunkingService {
           status: "failed",
           progress: 0,
           currentStep: "Error",
-          message: result.error,
+          message: result.error || "Unknown error",
           error: result.error,
         })
 
@@ -138,7 +154,8 @@ class ChunkingService {
    */
   private runChunkingPipeline(
     pdfPath: string,
-    productType: string
+    productType: string,
+    onProgress?: (progress: number, step: string) => void
   ): Promise<{
     success: boolean
     chunkCount?: number
@@ -152,13 +169,28 @@ class ChunkingService {
       const backendDir = path.resolve(__dirname, "../..")
       const chunkingScript = path.join(
         backendDir,
-        "../ingest/run_all_pdfs.py"
+        "../ingest/run_single_pdf.py"
       )
 
-      console.log(`[CHUNKING] Running: python ${chunkingScript}`)
+      console.log(`[CHUNKING] Running: python ${chunkingScript} ${pdfPath} ${productType}`)
 
-      const pythonProcess = spawn("python", [chunkingScript], {
+      // Set environment variables for Python process
+      const env = { ...process.env }
+      
+      // Import config to get LLM settings
+      const { config } = require("../config")
+      if (config.pdfProcessing.useLlmHierarchy) {
+        env["USE_LLM_HIERARCHY"] = "true"
+        env["LLM_CONFIDENCE_THRESHOLD"] = config.pdfProcessing.llmConfidenceThreshold.toString()
+        env["LLM_BATCH_SIZE"] = config.pdfProcessing.llmBatchSize.toString()
+        env["NVIDIA_API_KEY"] = config.nvidia.apiKey
+        env["NVIDIA_API_BASE"] = config.nvidia.baseUrl
+        console.log("[CHUNKING] LLM hierarchy resolution enabled")
+      }
+
+      const pythonProcess = spawn("python", [chunkingScript, pdfPath, productType], {
         cwd: path.dirname(backendDir),
+        env: env,
         timeout: 1800000, // 30 minute timeout for large PDFs
       })
 
@@ -172,21 +204,29 @@ class ChunkingService {
 
         // Update progress based on output
         if (output.includes("RUNNING FULL PIPELINE")) {
-          this.updateProgress(fileName, 15, "Validating PDF")
+          onProgress?.(10, "Starting chunking pipeline")
+          this.updateProgress(fileName, 10, "Starting chunking pipeline")
         } else if (output.includes("Parsing PDF")) {
-          this.updateProgress(fileName, 25, "Parsing PDF with Docling")
+          onProgress?.(20, "Parsing PDF with Docling")
+          this.updateProgress(fileName, 20, "Parsing PDF with Docling")
         } else if (output.includes("Cleaning")) {
-          this.updateProgress(fileName, 35, "Cleaning elements")
+          onProgress?.(30, "Cleaning elements")
+          this.updateProgress(fileName, 30, "Cleaning elements")
         } else if (output.includes("Building structure")) {
-          this.updateProgress(fileName, 45, "Building document structure")
+          onProgress?.(40, "Building document structure")
+          this.updateProgress(fileName, 40, "Building document structure")
         } else if (output.includes("Creating hierarchical chunks")) {
-          this.updateProgress(fileName, 60, "Creating hierarchical chunks")
+          onProgress?.(50, "Creating hierarchical chunks")
+          this.updateProgress(fileName, 50, "Creating hierarchical chunks")
         } else if (output.includes("Merging chunks")) {
-          this.updateProgress(fileName, 75, "Merging chunks with same breadcrumb")
+          onProgress?.(65, "Merging chunks with same breadcrumb")
+          this.updateProgress(fileName, 65, "Merging chunks with same breadcrumb")
         } else if (output.includes("Post-processing")) {
-          this.updateProgress(fileName, 85, "Post-processing chunks")
-        } else if (output.includes("RESULTS")) {
-          this.updateProgress(fileName, 95, "Saving results")
+          onProgress?.(80, "Post-processing chunks")
+          this.updateProgress(fileName, 80, "Post-processing chunks")
+        } else if (output.includes("Saving results")) {
+          onProgress?.(90, "Saving results")
+          this.updateProgress(fileName, 90, "Saving results")
         }
       })
 
@@ -211,6 +251,9 @@ class ChunkingService {
             `${fileName}_chunks.jsonl`
           )
 
+          onProgress?.(100, `Complete: ${chunkCount} chunks generated`)
+          this.updateProgress(fileName, 100, `Complete: ${chunkCount} chunks generated`)
+
           resolve({
             success: true,
             chunkCount,
@@ -218,15 +261,20 @@ class ChunkingService {
           })
         } else {
           console.error("[CHUNKING] Pipeline failed with code:", code)
+          const errorMsg = `Chunking process exited with code ${code}: ${stderr}`
+          onProgress?.(0, `Failed: ${errorMsg}`)
+          this.updateProgress(fileName, 0, `Failed: ${errorMsg}`)
           resolve({
             success: false,
-            error: `Chunking process exited with code ${code}: ${stderr}`,
+            error: errorMsg,
           })
         }
       })
 
       pythonProcess.on("error", (error) => {
         console.error("[CHUNKING] Failed to start chunking process:", error)
+        onProgress?.(0, `Error: ${error.message}`)
+        this.updateProgress(fileName, 0, `Error: ${error.message}`)
         resolve({
           success: false,
           error: error.message,

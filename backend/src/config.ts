@@ -16,6 +16,11 @@ export const config = {
   frontend: {
     url: process.env.FRONTEND_URL || "http://localhost:3000",
   },
+  pdfProcessing: {
+    useLlmHierarchy: process.env.USE_LLM_HIERARCHY === "true",
+    llmConfidenceThreshold: parseFloat(process.env.LLM_CONFIDENCE_THRESHOLD || "0.7"),
+    llmBatchSize: parseInt(process.env.LLM_BATCH_SIZE || "15"),
+  },
 }
 
 // Log configuration (without exposing full API key)
@@ -26,6 +31,9 @@ console.log(`  - NVIDIA_API_KEY: ${config.nvidia.apiKey ? "SET" : "MISSING"}`)
 console.log(`  - NVIDIA_BASE_URL: ${config.nvidia.baseUrl}`)
 console.log(`  - NVIDIA_MODEL: ${config.nvidia.model}`)
 console.log(`  - FRONTEND_URL: ${config.frontend.url}`)
+console.log(`  - USE_LLM_HIERARCHY: ${config.pdfProcessing.useLlmHierarchy}`)
+console.log(`  - LLM_CONFIDENCE_THRESHOLD: ${config.pdfProcessing.llmConfidenceThreshold}`)
+console.log(`  - LLM_BATCH_SIZE: ${config.pdfProcessing.llmBatchSize}`)
 
 // Validate required config
 if (!config.nvidia.apiKey) {
