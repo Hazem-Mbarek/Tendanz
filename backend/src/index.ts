@@ -5,8 +5,15 @@ import chatRoutes from "./routes/chat.routes"
 import externalChatRoutes from "./routes/external-chat.routes"
 import knowledgeRoutes from "./routes/knowledge.routes"
 import chunkingRoutes from "./routes/chunking.routes"
+import { initializeApp } from "./initialization"
 
 const app = express()
+
+// Initialize app on startup
+initializeApp().catch((err) => {
+  console.error("[SERVER] Initialization error:", err)
+  // Don't fail server startup
+})
 
 // Middleware
 console.log("[SERVER] Setting up middleware...")

@@ -20,16 +20,26 @@ export class NVIDIAService {
     this.model = config.nvidia.model
   }
 
-  async sendMessage(userMessage: string): Promise<string> {
+  async sendMessage(userMessage: string, systemPrompt?: string): Promise<string> {
     console.log("[NVIDIA] === START sendMessage ===")
     console.log("[NVIDIA] User message:", userMessage.substring(0, 100))
+    console.log("[NVIDIA] System prompt provided:", !!systemPrompt)
     
-    const messages: ChatMessage[] = [
-      {
-        role: "user",
-        content: userMessage,
-      }
-    ]
+    const messages: ChatMessage[] = []
+    
+    // Add system prompt if provided
+    if (systemPrompt) {
+      messages.push({
+        role: "system",
+        content: systemPrompt,
+      })
+      console.log("[NVIDIA] System prompt length:", systemPrompt.length)
+    }
+    
+    messages.push({
+      role: "user",
+      content: userMessage,
+    })
 
     console.log("[NVIDIA] Model:", this.model)
     console.log("[NVIDIA] Base URL:", this.baseUrl)

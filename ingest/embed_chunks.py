@@ -16,7 +16,7 @@ from typing import List, Dict, Any
 try:
     from sentence_transformers import SentenceTransformer
 except ImportError:
-    print("ERROR: sentence-transformers not installed. Run: pip install sentence-transformers")
+    print("ERROR: sentence-transformers not installed. Run: pip install -r requirements.txt")
     sys.exit(1)
 
 
@@ -134,7 +134,7 @@ def main():
         # Embed chunks
         embedded_chunks = embed_chunks(chunks)
         
-        # Save embedded chunks
+        # Save embedded chunks to file
         output_dir = Path(__file__).parent.parent / "pipeline" / "7_embeddings" / "outputs"
         output_file = output_dir / f"{file_name}_embedded.jsonl"
         
@@ -148,6 +148,19 @@ def main():
             "output_file": str(output_file)
         }
         print(json.dumps(result), flush=True)
+        sys.exit(0)  # SUCCESS - explicit exit 0
+        
+    except Exception as e:
+        error_result = {
+            "status": "failed",
+            "message": str(e),
+            "error": str(e)
+        }
+        print(json.dumps(error_result), flush=True)
+        
+        import traceback
+        print(traceback.format_exc(), file=sys.stderr, flush=True)
+        sys.exit(1)
         sys.exit(0)  # SUCCESS - explicit exit 0
         
     except Exception as e:

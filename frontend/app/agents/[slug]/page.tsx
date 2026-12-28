@@ -6,7 +6,7 @@ import { notFound } from "next/navigation"
 import Link from "next/link"
 import { agents } from "@/lib/mock-data"
 import { useAgentStore } from "@/lib/agent-store"
-import { RAGFiles } from "@/components/dashboard/rag-files"
+import { RAGFiles, type RAGFile } from "@/components/dashboard/rag-files"
 import { ExternalAgentTester } from "@/components/dashboard/external-agent-tester"
 import { Button } from "@/components/ui/button"
 import { ChevronLeft, ChevronRight } from "lucide-react"
@@ -27,14 +27,21 @@ export default function AgentPage({ params }: AgentPageProps) {
   const agentIndex = agents.findIndex(a => a.slug === slug)
   const agent = agents[agentIndex]
 
+  // ── File selection state ──────────────────────────────
+  const [selectedFile, setSelectedFile] = useState<RAGFile | null>(null)
+
   // ── Shared agent state ────────────────────────────────
   const agentStore = useAgentStore()
-  const agentState = agentStore.getAgentState(slug)
+  const agentState = agentStore.getAgentState(slug, selectedFile?.id)
   const messages = agentState.messages
 
   const handleAddMessage = useCallback((msg: Message) => {
-    agentStore.addMessage(slug, msg)
-  }, [slug, agentStore])
+    agentStore.addMessage(slug, msg, selectedFile?.id)
+  }, [slug, agentStore, selectedFile?.id])
+
+  const handleFileSelect = useCallback((file: RAGFile) => {
+    setSelectedFile(file)
+  }, [])
 
   if (!agent) {
     notFound()
@@ -92,7 +99,10 @@ export default function AgentPage({ params }: AgentPageProps) {
           animate={{ opacity: 1, x: 0 }}
           className="overflow-y-auto lg:col-span-3"
         >
-          <RAGFiles />
+          <RAGFiles 
+            onFileSelect={handleFileSelect}
+            selectedFileId={selectedFile?.id}
+          />
         </motion.div>
 
         {/* Center Panel - Chat Interface */}
@@ -102,7 +112,12 @@ export default function AgentPage({ params }: AgentPageProps) {
           transition={{ delay: 0.05 }}
           className="overflow-y-auto lg:col-span-9"
         >
-          <ExternalAgentTester externalMessages={messages} onAddMessage={handleAddMessage} />
+          <ExternalAgentTester 
+            externalMessages={messages} 
+            onAddMessage={handleAddMessage}
+            selectedFileId={selectedFile?.id}
+            selectedFileName={selectedFile?.name}
+          />
         </motion.div>
       </div>
     </div>

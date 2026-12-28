@@ -317,6 +317,36 @@ router.delete("/files/:id", async (req: Request, res: Response) => {
       }
     }
 
+    // Delete from Qdrant vector database
+    try {
+      const { spawn } = require('child_process')
+      const script = path.join(__dirname, "../../..", "ingest", "delete_from_qdrant.py")
+      
+      await new Promise<void>((resolve, reject) => {
+        const proc = spawn("python", [script, fileNameWithoutExt], {
+          cwd: path.resolve(__dirname, "../../.."),
+        })
+        
+        proc.on("close", (code: number) => {
+          if (code === 0) {
+            console.log("[KNOWLEDGE] Deleted from Qdrant:", fileNameWithoutExt)
+            resolve()
+          } else {
+            console.warn("[KNOWLEDGE] Warning: Failed to delete from Qdrant (code:", code, ")")
+            resolve() // Don't fail if Qdrant delete fails
+          }
+        })
+        
+        proc.on("error", (err: any) => {
+          console.warn("[KNOWLEDGE] Warning: Could not call Qdrant delete:", err.message)
+          resolve() // Don't fail if script doesn't exist
+        })
+      })
+    } catch (err) {
+      console.warn("[KNOWLEDGE] Warning: Qdrant deletion failed:", err)
+      // Don't fail the whole operation if Qdrant delete fails
+    }
+
     res.json({
       success: true,
       message: "File and all associated outputs deleted successfully",
@@ -815,5 +845,83 @@ function triggerPDFExtractionWithChunking(filePath: string, productType?: string
     })
   })
 }
+
+// POST /api/knowledge/search - Search embeddings in Qdrant
+router.post("/search", async (req: Request, res: Response) => {
+  try {
+    const { query_text, file_id, limit } = req.body
+    
+    if (!query_text) {
+      return res.status(400).json({
+        success: false,
+        error: "query_text is required"
+      })
+    }
+    
+    const backendDir = path.resolve(__dirname, "../..")
+    const searchScript = path.join(backendDir, "../ingest/search_embeddings.py")
+    
+    // Call Python script to search
+    const { spawn } = require('child_process')
+    
+    const proc = spawn("python", [
+      searchScript,
+      query_text,
+      file_id || "all",
+      String(limit || 5)
+    ], {
+      cwd: backendDir,
+    })
+    
+    let stdout = ""
+    let stderr = ""
+    
+    proc.stdout?.on("data", (data: Buffer) => {
+      stdout += data.toString()
+    })
+    
+    proc.stderr?.on("data", (data: Buffer) => {
+      stderr += data.toString()
+    })
+    
+    proc.on("close", (code: number) => {
+      if (code === 0) {
+        try {
+          const results = JSON.parse(stdout)
+          res.json({
+            success: true,
+            results: results
+          })
+        } catch (e) {
+          res.status(500).json({
+            success: false,
+            error: "Failed to parse search results"
+          })
+        }
+      } else {
+        console.error("[KNOWLEDGE] Search error:", stderr)
+        res.status(500).json({
+          success: false,
+          error: "Search failed: " + stderr
+        })
+      }
+    })
+    
+    proc.on("error", (err: any) => {
+      res.status(500).json({
+        success: false,
+        error: "Search error: " + err.message
+      })
+    })
+    
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : String(error)
+    console.error("[KNOWLEDGE] Error searching:", errorMessage)
+    res.status(500).json({
+      success: false,
+      error: errorMessage,
+    })
+  }
+})
 
 export default router

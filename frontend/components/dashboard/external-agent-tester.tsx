@@ -17,16 +17,30 @@ interface Message {
 interface ExternalAgentTesterProps {
   externalMessages: Message[]
   onAddMessage: (msg: Message) => void
+  selectedFileId?: string | null
+  selectedFileName?: string | null
 }
 
-export function ExternalAgentTester({ externalMessages, onAddMessage }: ExternalAgentTesterProps) {
+export function ExternalAgentTester({ 
+  externalMessages, 
+  onAddMessage,
+  selectedFileId,
+  selectedFileName,
+}: ExternalAgentTesterProps) {
   const [clientInput, setClientInput] = useState("")
   const [isLoading, setIsLoading] = useState(false)
 
   const handleClientSend = async () => {
     if (!clientInput.trim()) return
     
+    // If no file selected, show a warning
+    if (!selectedFileId) {
+      alert("Please select a file from the left panel to start chatting")
+      return
+    }
+    
     console.log("[EXTERNAL-TESTER] Sending message:", clientInput)
+    console.log("[EXTERNAL-TESTER] Selected file:", selectedFileId)
     
     const newMessage: Message = {
       id: Date.now().toString(),
@@ -44,6 +58,8 @@ export function ExternalAgentTester({ externalMessages, onAddMessage }: External
       const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:5000"
       const requestBody = { 
         message: userMessage,
+        use_rag: true,
+        file_id: selectedFileId,
       }
       console.log("[EXTERNAL-TESTER] Request body:", requestBody)
       
@@ -91,9 +107,15 @@ export function ExternalAgentTester({ externalMessages, onAddMessage }: External
               <span className="font-mono text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
                 Chat Interface
               </span>
-              <p className="text-[10px] text-muted-foreground italic mt-0.5">
-                Ask questions and get instant responses
-              </p>
+              {selectedFileName ? (
+                <p className="text-[10px] text-blue-600 font-semibold mt-0.5">
+                  {selectedFileName}
+                </p>
+              ) : (
+                <p className="text-[10px] text-muted-foreground italic mt-0.5">
+                  Select a file to start chatting
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -152,7 +174,7 @@ export function ExternalAgentTester({ externalMessages, onAddMessage }: External
         <div className="shrink-0 border-t border-border p-4 space-y-2">
           <div className="flex gap-2">
             <Input
-              placeholder="Type your message..."
+              placeholder={selectedFileId ? "Type your message..." : "Select a file first..."}
               value={clientInput}
               onChange={(e) => setClientInput(e.target.value)}
               onKeyPress={(e) => {
@@ -161,12 +183,12 @@ export function ExternalAgentTester({ externalMessages, onAddMessage }: External
                   handleClientSend()
                 }
               }}
-              disabled={isLoading}
+              disabled={isLoading || !selectedFileId}
               className="text-xs"
             />
             <Button
               onClick={handleClientSend}
-              disabled={!clientInput.trim() || isLoading}
+              disabled={!clientInput.trim() || isLoading || !selectedFileId}
               size="sm"
             >
               {isLoading ? "..." : "Send"}

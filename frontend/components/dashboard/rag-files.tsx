@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { FileText, Database, Users, Settings, Plus, Loader2, Trash2 } from "lucide-react"
 import { cn } from "@/lib/utils"
 
-interface RAGFile {
+export interface RAGFile {
   id: string
   name: string
   type: "document" | "data" | "contacts" | "config"
@@ -17,6 +17,11 @@ interface RAGFile {
   extractionProgress?: number
   extractionCurrentStep?: string
   extractionMessage?: string
+}
+
+export interface RAGFilesProps {
+  onFileSelect?: (file: RAGFile) => void
+  selectedFileId?: string | null
 }
 
 const fileTypeIcons = {
@@ -33,7 +38,7 @@ const fileTypeColors = {
   config: "text-emerald-600 bg-emerald-500/10 border-emerald-500/30",
 }
 
-export function RAGFiles() {
+export function RAGFiles({ onFileSelect, selectedFileId }: RAGFilesProps) {
   const [files, setFiles] = useState<RAGFile[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [isUploading, setIsUploading] = useState(false)
@@ -302,9 +307,14 @@ export function RAGFiles() {
               >
                 <Card className={cn(
                   "overflow-hidden rounded border cursor-pointer transition-all hover:border-blue-500/50 hover:bg-blue-500/5 group",
-                  "border-border"
+                  selectedFileId === file.id 
+                    ? "border-blue-500 bg-blue-500/10 border-l-2 border-l-blue-600"
+                    : "border-border"
                 )}>
-                  <CardContent className="p-3">
+                  <CardContent 
+                    className="p-3"
+                    onClick={() => onFileSelect?.(file)}
+                  >
                     <div className="flex items-start gap-3">
                       {/* Icon */}
                       <div className={cn(

@@ -31,16 +31,16 @@ export interface AgentStoreState {
 }
 
 export interface AgentStoreActions {
-  /** Get state for a specific agent */
-  getAgentState: (slug: string) => AgentState
+  /** Get state for a specific agent and optional file */
+  getAgentState: (slug: string, fileId?: string) => AgentState
   /** Add a single message to an agent's conversation */
-  addMessage: (slug: string, message: Message) => void
+  addMessage: (slug: string, message: Message, fileId?: string) => void
   /** Replace all messages for an agent */
-  setMessages: (slug: string, messages: Message[]) => void
+  setMessages: (slug: string, messages: Message[], fileId?: string) => void
   /** Set the selected contact for an agent */
-  setSelectedContact: (slug: string, contact: ClientContact | null) => void
+  setSelectedContact: (slug: string, contact: ClientContact | null, fileId?: string) => void
   /** Clear all data for an agent */
-  clearAgentData: (slug: string) => void
+  clearAgentData: (slug: string, fileId?: string) => void
 }
 
 const defaultAgentState: AgentState = {
@@ -55,49 +55,57 @@ const AgentStoreContext = createContext<(AgentStoreState & AgentStoreActions) | 
 export function AgentStoreProvider({ children }: { children: React.ReactNode }) {
   const [agents, setAgents] = useState<Record<string, AgentState>>({})
 
-  const getAgentState = useCallback((slug: string): AgentState => {
-    return agents[slug] || { ...defaultAgentState }
+  // Create a composite key from slug and optional fileId
+  const getKey = (slug: string, fileId?: string) => fileId ? `${slug}:${fileId}` : slug
+
+  const getAgentState = useCallback((slug: string, fileId?: string): AgentState => {
+    const key = getKey(slug, fileId)
+    return agents[key] || { ...defaultAgentState }
   }, [agents])
 
-  const addMessage = useCallback((agentSlug: string, message: Message) => {
+  const addMessage = useCallback((agentSlug: string, message: Message, fileId?: string) => {
+    const key = getKey(agentSlug, fileId)
     setAgents(prev => {
-      const currentMessages = prev[agentSlug]?.messages || []
+      const currentMessages = prev[key]?.messages || []
       return {
         ...prev,
-        [agentSlug]: {
-          ...getAgentState(agentSlug),
+        [key]: {
+          ...(prev[key] || { ...defaultAgentState }),
           messages: [...currentMessages, message],
         },
       }
     })
-  }, [getAgentState])
+  }, [getKey])
 
-  const setMessages = useCallback((slug: string, messages: Message[]) => {
+  const setMessages = useCallback((slug: string, messages: Message[], fileId?: string) => {
+    const key = getKey(slug, fileId)
     setAgents(prev => ({
       ...prev,
-      [slug]: {
-        ...getAgentState(slug),
+      [key]: {
+        ...(prev[key] || { ...defaultAgentState }),
         messages,
       },
     }))
-  }, [getAgentState])
+  }, [getKey])
 
-  const setSelectedContact = useCallback((slug: string, contact: ClientContact | null) => {
+  const setSelectedContact = useCallback((slug: string, contact: ClientContact | null, fileId?: string) => {
+    const key = getKey(slug, fileId)
     setAgents(prev => ({
       ...prev,
-      [slug]: {
-        ...getAgentState(slug),
+      [key]: {
+        ...(prev[key] || { ...defaultAgentState }),
         selectedContact: contact,
       },
     }))
-  }, [getAgentState])
+  }, [getKey])
 
-  const clearAgentData = useCallback((slug: string) => {
+  const clearAgentData = useCallback((slug: string, fileId?: string) => {
+    const key = getKey(slug, fileId)
     setAgents(prev => ({
       ...prev,
-      [slug]: { ...defaultAgentState },
+      [key]: { ...defaultAgentState },
     }))
-  }, [])
+  }, [getKey])
 
   const value: AgentStoreState & AgentStoreActions = {
     agents,

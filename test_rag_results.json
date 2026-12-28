@@ -1,0 +1,143 @@
+[
+  {
+    "id": "R02",
+    "question": "Quelle est la définition d'un conducteur occasionnel ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  },
+  {
+    "id": "R03",
+    "question": "Qu'est-ce qu'un sinistre au sens du contrat ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  },
+  {
+    "id": "R04",
+    "question": "Quelles sont les différentes garanties proposées par le contrat automobile ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  },
+  {
+    "id": "R05",
+    "question": "Quelle est la différence entre la garantie Dommages Tous Accidents et Dommages-Collision ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  },
+  {
+    "id": "R06",
+    "question": "Qu'est-ce qui est considéré comme une effraction dans le contrat ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  },
+  {
+    "id": "R07",
+    "question": "Qu'est-ce qu'un véhicule assuré selon les Conditions Générales ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  },
+  {
+    "id": "R08",
+    "question": "Quelle est la définition de la franchise ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  },
+  {
+    "id": "R09",
+    "question": "Quels dommages sont couverts par la garantie Bris des Glaces ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  },
+  {
+    "id": "R10",
+    "question": "Le bris de glace causé par un acte de vandalisme est-il couvert ? Sous quelles conditions ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  },
+  {
+    "id": "R11",
+    "question": "Si mon pare-brise est réparable, l'assurance prend-elle en charge son remplacement ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  },
+  {
+    "id": "R16",
+    "question": "Les dommages causés par la grêle sont-ils couverts ?",
+    "status": "timeout",
+    "error": "Request timeout",
+    "retrieval": null,
+    "response": null
+  },
+  {
+    "id": "R17",
+    "question": "Le contrat couvre-t-il le contenu personnel transporté dans le véhicule ? Sous quelles conditions ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  },
+  {
+    "id": "R25",
+    "question": "Quel est le délai pour déclarer un vol de véhicule à l'assureur ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  },
+  {
+    "id": "R26",
+    "question": "Quel est le délai de déclaration pour un accident automobile ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  },
+  {
+    "id": "R27",
+    "question": "Quel est le délai de déclaration en cas de catastrophe naturelle ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  },
+  {
+    "id": "R28",
+    "question": "Quelles informations l'assuré doit-il communiquer à l'assureur après un sinistre ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  },
+  {
+    "id": "R29",
+    "question": "Quelles sont les conséquences d'une déclaration tardive du sinistre ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  },
+  {
+    "id": "R32",
+    "question": "Comment un assuré peut-il résilier son contrat automobile ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  },
+  {
+    "id": "R33",
+    "question": "Quel est le préavis applicable lors d'une résiliation à l'échéance anniversaire ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  },
+  {
+    "id": "R34",
+    "question": "Dans quelles circonstances l'assuré peut-il résilier son contrat après un changement de situation ?",
+    "status": "success",
+    "response": "",
+    "retrieval": null
+  }
+]
