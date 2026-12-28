@@ -1,24 +1,26 @@
 """
-PDF Parser Wrapper — Docling-based extraction
-Primary method: Docling (neural layout models, semantic structure)
-Fallback: OCR for unreadable PDFs
-Supports caching of Docling documents to avoid redundant parsing.
-GPU-accelerated when CUDA available.
+Step 1: Parse PDF using Docling
+Extracts text, element types, page numbers, and table structure.
+Outputs doc_id (SHA-256 hash) and normalized document structure.
+Supports caching of Docling document to avoid redundant parsing.
+Handles large PDFs by processing in page ranges to conserve GPU memory.
 """
 
-from pathlib import Path
-from typing import Dict, Any, List, Tuple, Optional
-import sys
-import signal
+import hashlib
+import json
+import logging
 import os
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, Optional
 
-# Suppress verbose warnings
-os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
-
-# Add parent directory to path for standalone execution
-sys.path.insert(0, str(Path(__file__).parent))
-# Add ingest directory to path for cache module
-sys.path.insert(0, str(Path(__file__).parent.parent.parent / "ingest"))
+# Suppress verbose warnings from Docling, RapidOCR, TensorFlow
+os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'  # TensorFlow: 0=all, 1=info, 2=warning, 3=error
+logging.getLogger("RapidOCR").setLevel(logging.ERROR)
+logging.getLogger("docling").setLevel(logging.ERROR)
+logging.getLogger("tensorflow").setLevel(logging.ERROR)
+logging.getLogger("PIL").setLevel(logging.ERROR)
 
 try:
     from docling.document_converter import DocumentConverter
@@ -27,10 +29,17 @@ try:
     from docling.datamodel.base_models import InputFormat
     from docling.document_converter import PdfFormatOption
     from docling.pipeline.threaded_standard_pdf_pipeline import ThreadedStandardPdfPipeline
-    DOCLING_AVAILABLE = True
 except ImportError as e:
-    DOCLING_AVAILABLE = False
-    print(f"[PARSER] Warning: Docling not installed. Install with: pip install docling ({e})")
+    raise ImportError(f"docling not installed. Install with: pip install docling ({e})")
+
+try:
+    from PyPDF2 import PdfReader, PdfWriter
+except ImportError:
+    try:
+        from pypdf import PdfReader, PdfWriter
+    except ImportError:
+        PdfReader = None
+        PdfWriter = None
 
 # Try to import cache module
 try:
@@ -38,9 +47,28 @@ try:
     CACHE_AVAILABLE = True
 except ImportError:
     CACHE_AVAILABLE = False
-    print("[PARSER] Warning: Cache module not available")
+    # print("[PARSE] Warning: Cache module not available")
 
-from ocr import extract_text_with_ocr, is_scanned_pdf
+
+def compute_doc_id(pdf_path: str) -> str:
+    """Compute SHA-256 hash of PDF file as doc_id."""
+    sha256_hash = hashlib.sha256()
+    with open(pdf_path, "rb") as f:
+        for byte_block in iter(lambda: f.read(4096), b""):
+            sha256_hash.update(byte_block)
+    return sha256_hash.hexdigest()
+
+
+def get_pdf_page_count(pdf_path: str) -> int:
+    """Get total page count of PDF."""
+    if PdfReader is None:
+        raise ImportError("PyPDF2 not installed. Install with: pip install PyPDF2")
+    
+    try:
+        reader = PdfReader(pdf_path)
+        return len(reader.pages)
+    except Exception as e:
+        raise RuntimeError(f"Failed to get page count from {pdf_path}: {e}")
 
 
 # GPU detection and configuration
@@ -62,322 +90,400 @@ def detect_gpu():
     return AcceleratorDevice.CPU
 
 
-class TimeoutException(Exception):
-    """Raised when operation times out."""
-    pass
-
-
-def timeout_handler(signum, frame):
-    """Handle timeout signal."""
-    raise TimeoutException("Extraction operation timed out")
-
-
-class PDFParser:
-    """Wrapper around Docling for text extraction with OCR fallback."""
-    
-    DOCLING_EXTRACTION_TIMEOUT = 30  # seconds
-    OCR_EXTRACTION_TIMEOUT = 180  # seconds - timeout for OCR (3 minutes for large files)
-    MIN_TEXT_LENGTH_FOR_SUCCESS = 500  # Minimum chars to consider extraction successful
-    
-    def __init__(self, file_path: Path, use_cache: bool = True, use_ocr: bool = False):
-        self.file_path = file_path
-        self.parser_name = "docling"
-        self.warnings: List[str] = []
-        self.extraction_method = "docling"
-        self.use_cache = use_cache and CACHE_AVAILABLE
-        self.cached_doc = None  # Store cached Docling document
-        self.use_ocr = use_ocr  # Whether to enable OCR
-        
-        if DOCLING_AVAILABLE:
-            # Create converter with OCR disabled by default
-            # OCR will only be used if initial extraction returns minimal text
-            self.converter = self._create_converter(ocr_enabled=False)
-            self.converter_with_ocr = None  # Lazy-load only if needed
-        else:
-            self.converter = None
-            self.converter_with_ocr = None
-    
-    def _create_converter(self, ocr_enabled: bool = False):
-        """Create DocumentConverter with GPU acceleration support.
-        
-        Args:
-            ocr_enabled: If True, enable OCR for scanned PDFs. If False, skip OCR.
-        
-        Returns:
-            DocumentConverter instance with GPU support if available
-        """
-        if not DOCLING_AVAILABLE:
-            return None
-        
-        # Detect available hardware
-        device = detect_gpu()
-        
-        # Configure accelerator
-        accelerator_options = AcceleratorOptions(
-            device=device,
-        )
-        
-        # Configure pipeline with batching for GPU optimization
-        pipeline_options = ThreadedPdfPipelineOptions(
-            accelerator_options=accelerator_options,
-            ocr_batch_size=64 if device == AcceleratorDevice.CUDA else 4,
-            layout_batch_size=64 if device == AcceleratorDevice.CUDA else 4,
-            table_batch_size=4,
-        )
-        
-        # Create converter
-        converter = DocumentConverter(
-            format_options={
-                InputFormat.PDF: PdfFormatOption(
-                    pipeline_cls=ThreadedStandardPdfPipeline,
-                    pipeline_options=pipeline_options,
-                )
-            }
-        )
-        
-        return converter
-    
-    def _get_docling_document(self):
-        """Get Docling document, using cache if available.
-        
-        Strategy:
-        1. Try to load from cache (if exists)
-        2. Parse with Docling (OCR disabled by default)
-        3. If text extraction is minimal (<500 chars), retry with OCR enabled
-        4. Cache the result
-        """
-        # Try to load from cache first
-        if self.use_cache and self.cached_doc is None:
-            try:
-                cache = get_cache()
-                cached = cache.get(str(self.file_path))
-                if cached is not None:
-                    print(f"[PARSER] Using cached Docling document for {self.file_path.name}")
-                    # cached is a ConversionResult, extract the document
-                    self.cached_doc = cached.document
-                    return self.cached_doc
-            except Exception as e:
-                print(f"[PARSER] Cache load failed (continuing without cache): {e}")
-        
-        # If we have cached doc, return it
-        if self.cached_doc is not None:
-            return self.cached_doc
-        
-        # Otherwise parse with Docling
-        if not DOCLING_AVAILABLE or not self.converter:
-            self.warnings.append("Docling not available for document conversion")
-            return None
-        
-        # First attempt: Parse without OCR (fast)
-        print(f"[PARSER] Parsing {self.file_path.name} WITHOUT OCR (fast mode)...")
-        result = self.converter.convert(str(self.file_path))
-        doc = result.document
-        
-        # Check if we got meaningful text
-        md_text = doc.export_to_markdown()
-        text_length = len(md_text.strip())
-        
-        # If minimal text extracted, retry with OCR
-        if text_length < self.MIN_TEXT_LENGTH_FOR_SUCCESS:
-            print(f"[PARSER] WARN: Minimal text extracted ({text_length} chars). Retrying WITH OCR...")
-            self.warnings.append(f"Initial extraction returned minimal content ({text_length} chars). Enabling OCR for retry.")
-            
-            # Create OCR-enabled converter if not already created
-            if self.converter_with_ocr is None:
-                self.converter_with_ocr = self._create_converter(ocr_enabled=True)
-            
-            try:
-                # Re-parse with OCR enabled
-                result = self.converter_with_ocr.convert(str(self.file_path))
-                doc = result.document
-                md_text_ocr = doc.export_to_markdown()
-                
-                if len(md_text_ocr.strip()) > text_length:
-                    print(f"[PARSER] OCR extraction succeeded: {len(md_text_ocr)} chars (vs {text_length} without OCR)")
-                    self.extraction_method = "docling_with_ocr"
-                else:
-                    print(f"[PARSER] OCR did not improve extraction. Using non-OCR result.")
-                    self.extraction_method = "docling"
-            except Exception as e:
-                print(f"[PARSER] OCR extraction failed: {e}. Using non-OCR result.")
-                self.extraction_method = "docling"
-                self.warnings.append(f"OCR extraction failed: {str(e)}")
-        else:
-            print(f"[PARSER] Text extraction successful: {text_length} chars (no OCR needed)")
-            self.extraction_method = "docling"
-        
-        # Save to cache for reuse (save the full ConversionResult)
-        if self.use_cache:
-            try:
-                cache = get_cache()
-                if cache.set(str(self.file_path), result):
-                    print(f"[PARSER] Cached Docling document for {self.file_path.name}")
-            except Exception as e:
-                print(f"[PARSER] Cache save failed (continuing without cache): {e}")
-        
-        self.cached_doc = doc
-        return doc
-    
-    def extract_text_from_page(self, page_num: int) -> str:
-        """Extract text from a specific page (1-indexed)."""
-        try:
-            if not DOCLING_AVAILABLE or not self.converter:
-                self.warnings.append("Docling not available for page extraction")
-                return ""
-            
-            # Get document (cached or fresh)
-            doc = self._get_docling_document()
-            if doc is None:
-                return ""
-            
-            md_text = doc.export_to_markdown()
-            
-            # Simple page split (Docling markdown doesn't have page markers by default)
-            # This is a limitation of markdown export - consider using doc.pages directly if needed
-            return md_text
-        except Exception as e:
-            self.warnings.append(f"Could not extract text from page {page_num}: {str(e)}")
-            return ""
-    
-    def extract_full_text(self) -> str:
-        """Extract text from entire PDF using Docling."""
-        try:
-            # Get document (cached or fresh)
-            doc = self._get_docling_document()
-            if doc is None:
-                self.warnings.append("Docling not available for text extraction")
-                return ""
-            
-            md_text = doc.export_to_markdown()
-            return md_text
-        except Exception as e:
-            self.warnings.append(f"Could not extract full text: {str(e)}")
-            return ""
-    
-    def _attempt_native_extraction(self) -> Dict[str, Any]:
-        """Attempt text extraction using Docling (primary method)."""
-        try:
-            if not DOCLING_AVAILABLE or not self.converter:
-                self.warnings.append("Docling not available")
-                return {
-                    "text": "",
-                    "parser": "docling",
-                    "extraction_method": "docling_unavailable",
-                    "success": False,
-                    "warnings": self.warnings
-                }
-            
-            file_size_mb = self.file_path.stat().st_size / (1024 * 1024)
-            print(f"[DOCLING] Starting extraction on {self.file_path.name} ({file_size_mb:.1f}MB)")
-            
-            # Convert using Docling
-            result = self.converter.convert(str(self.file_path))
-            doc = result.document
-            md_text = doc.export_to_markdown()
-            
-            # Check if we got meaningful text
-            if len(md_text.strip()) > 100:
-                print(f"[DOCLING] OK Extraction succeeded: {len(md_text):,} chars")
-                return {
-                    "text": md_text,
-                    "parser": "docling",
-                    "extraction_method": "docling",
-                    "success": True,
-                    "warnings": self.warnings
-                }
-            else:
-                print(f"[DOCLING] WARN Minimal text extracted ({len(md_text)} chars) - will try OCR")
-                self.warnings.append("Docling extraction returned minimal content")
-                return {
-                    "text": md_text,
-                    "parser": "docling",
-                    "extraction_method": "docling_minimal",
-                    "success": False,
-                    "warnings": self.warnings
-                }
-            
-        except Exception as e:
-            print(f"[DOCLING] FAIL Extraction failed: {str(e)}")
-            self.warnings.append(f"Docling extraction failed: {str(e)}")
-            return {
-                "text": "",
-                "parser": "docling",
-                "extraction_method": "docling_error",
-                "success": False,
-                "warnings": self.warnings
-            }
-    
-    def _attempt_ocr_extraction(self) -> Dict[str, Any]:
-        """Attempt OCR extraction for unreadable PDFs (fallback)."""
-        print("[OCR-FALLBACK] Attempting OCR extraction...")
-        
-        ocr_result = extract_text_with_ocr(self.file_path)
-        
-        if ocr_result.get("success"):
-            print(f"[OCR-FALLBACK] OK OCR extraction succeeded: {len(ocr_result.get('text', '')):,} chars")
-        else:
-            print(f"[OCR-FALLBACK] FAIL OCR extraction failed")
-        
-        return {
-            "text": ocr_result.get("text", ""),
-            "parser": "ocr",
-            "extraction_method": ocr_result.get("extraction_method", "ocr_failed"),
-            "success": ocr_result.get("success", False),
-            "warnings": ocr_result.get("warnings", []),
-            "ocr_pages_processed": ocr_result.get("pages_processed", 0),
-            "ocr_pages_failed": ocr_result.get("pages_failed", 0),
-            "ocr_total_pages": ocr_result.get("total_pages", 0)
-        }
-    
-    def extract_full_document(self) -> Dict[str, Any]:
-        """
-        Extract full document using Docling.
-        
-        Strategy:
-        1. Try Docling extraction first (neural layout models, semantic structure)
-        2. Fall back to OCR if Docling returns minimal/no text or fails
-        3. Return structured result with extraction metadata
-        """
-        # Try Docling extraction first
-        result = self._attempt_native_extraction()
-        
-        # Check if result is successful
-        if result["success"] and len(result["text"].strip()) > 100:
-            return result
-        
-        # If Docling extraction returned minimal text, try OCR
-        if not result["success"] or len(result["text"].strip()) < 100:
-            ocr_result = self._attempt_ocr_extraction()
-            
-            # Only use OCR result if it extracted something
-            if ocr_result["success"] and len(ocr_result["text"].strip()) > 0:
-                return ocr_result
-            
-            # If OCR also failed, return the Docling result (might still have something)
-            if len(result["text"].strip()) == 0:
-                result["warnings"].extend(ocr_result.get("warnings", []))
-                return result
-        
-        return result
-
-
-def extract_text(file_path: Path) -> Dict[str, Any]:
+def _create_converter(ocr_enabled: bool = False):
     """
-    Main function to extract text from PDF using Docling.
+    Create DocumentConverter with optional GPU acceleration.
     
-    Strategy:
-    1. Docling (neural layout models, semantic structure) — primary
-    2. OCR fallback if Docling returns minimal/no text
-    3. Return same format as before for pipeline compatibility
+    Args:
+        ocr_enabled: If True, enable OCR (slower, for scanned PDFs)
+                    If False, use fast direct text extraction (no OCR)
     
     Returns:
-    {
-        "text": str,              # Extracted markdown text
-        "parser": str,            # "docling"
-        "extraction_method": str, # "docling", "ocr", etc.
-        "success": bool,          # True if extraction succeeded
-        "warnings": List[str]     # Any warnings during extraction
-    }
+        DocumentConverter configured for optimal performance
     """
-    parser = PDFParser(file_path)
-    return parser.extract_full_document()
+    # Detect available hardware
+    device = detect_gpu()
+    
+    # Configure accelerator
+    accelerator_options = AcceleratorOptions(
+        device=device,
+    )
+    
+    # Configure pipeline with batching for GPU optimization
+    pipeline_options = ThreadedPdfPipelineOptions(
+        accelerator_options=accelerator_options,
+        layout_batch_size=64 if device == AcceleratorDevice.CUDA else 4,
+        table_batch_size=4,
+    )
+    
+    # Choose pipeline based on ocr_enabled flag
+    if ocr_enabled:
+        # With OCR: Use ThreadedStandardPdfPipeline (slower but handles scanned PDFs)
+        from docling.pipeline.threaded_standard_pdf_pipeline import ThreadedStandardPdfPipeline as OCRPipeline
+        # Note: ocr_batch_size=64 causes GPU OOM on large PDFs (79+ pages) with GTX 1650
+        # Using batch_size=4 for stability across all PDF sizes
+        pipeline_options.ocr_batch_size = 4
+        pipeline_cls = OCRPipeline
+        pipeline_name = "ThreadedStandardPdfPipeline (with OCR)"
+    else:
+        # Without OCR: Use StandardPdfPipeline (fast, direct text extraction only)
+        from docling.pipeline.standard_pdf_pipeline import StandardPdfPipeline as FastPipeline
+        pipeline_cls = FastPipeline
+        pipeline_name = "StandardPdfPipeline (no OCR)"
+    
+    # Create converter
+    converter = DocumentConverter(
+        format_options={
+            InputFormat.PDF: PdfFormatOption(
+                pipeline_cls=pipeline_cls,
+                pipeline_options=pipeline_options,
+            )
+        }
+    )
+    
+    return converter, pipeline_name
+
+
+def extract_pdf_page_range(pdf_path: str, start_page: int, end_page: int, ocr_enabled: bool = False):
+    """
+    Extract a specific page range from PDF to conserve GPU memory on large files.
+    Uses PyPDF2 to split PDF into ranges, then processes each range separately.
+    
+    Args:
+        pdf_path: Path to PDF file
+        start_page: Starting page (1-indexed)
+        end_page: Ending page (1-indexed, inclusive)
+        ocr_enabled: If True, enable OCR
+        
+    Returns:
+        Extracted document from page range
+    """
+    if PdfReader is None:
+        raise ImportError("PyPDF2 not installed. Install with: pip install PyPDF2")
+    
+    # Read PDF and extract page range
+    reader = PdfReader(pdf_path)
+    writer = PdfWriter()
+    
+    # Clamp to actual page count
+    total_pages = len(reader.pages)
+    start_page = max(1, min(start_page, total_pages))
+    end_page = max(start_page, min(end_page, total_pages))
+    
+    # Add pages to writer (pages are 0-indexed in PyPDF2)
+    for page_num in range(start_page - 1, end_page):
+        writer.add_page(reader.pages[page_num])
+    
+    # Write to temporary file
+    temp_pdf = tempfile.NamedTemporaryFile(suffix='.pdf', delete=False)
+    try:
+        with open(temp_pdf.name, 'wb') as f:
+            writer.write(f)
+        
+        # Extract the range using Docling
+        result = extract_with_docling(temp_pdf.name, ocr_enabled=ocr_enabled)
+        return result
+    finally:
+        # Clean up temp file
+        try:
+            os.unlink(temp_pdf.name)
+        except:
+            pass
+
+
+def extract_with_docling(pdf_path: str, ocr_enabled: bool = False):
+    """
+    Use Docling to convert PDF to structured document.
+    Uses cache if available to avoid redundant parsing.
+    Returns ConversionResult object (has .document property).
+    """
+    from io import StringIO
+    
+    # Try to load from cache first
+    if CACHE_AVAILABLE:
+        try:
+            cache = get_cache()
+            # Cache key includes OCR setting to distinguish modes
+            cache_key = f"{str(pdf_path)}_ocr{ocr_enabled}"
+            cached_result = cache.get(cache_key)
+            if cached_result is not None:
+                print(f"      [+] Loaded from cache (skipped parsing)")
+                return cached_result
+        except Exception as e:
+            pass  # Continue without cache
+    
+    # Parse with Docling (slow operation) - suppress RapidOCR stderr
+    ocr_status = "with OCR" if ocr_enabled else "no-OCR"
+    print(f"      >> Parsing with Docling ({ocr_status})...")
+    
+    # Temporarily suppress stderr for Docling/RapidOCR warnings
+    old_stderr = sys.stderr
+    sys.stderr = StringIO()
+    try:
+        converter, pipeline_name = _create_converter(ocr_enabled=ocr_enabled)
+        result = converter.convert(pdf_path)
+        print(f"      >> Pipeline: {pipeline_name}")
+    finally:
+        sys.stderr = old_stderr
+    
+    # Save to cache for reuse by chunking (cache the full result)
+    if CACHE_AVAILABLE:
+        try:
+            cache = get_cache()
+            # Cache key includes OCR setting to distinguish modes
+            cache_key = f"{str(pdf_path)}_ocr{ocr_enabled}"
+            if cache.set(cache_key, result):
+                print(f"      [+] Cached for reuse")
+        except Exception as e:
+            pass  # Continue without cache
+    
+    return result
+
+
+def normalize_element(item: Any, page_num: int) -> dict:
+    """
+    Normalize a Docling item to our schema.
+    Preserves: type, text, page_number, table structure.
+    """
+    # Get label (item type) from the item
+    label = getattr(item, "label", None)
+    elem_type = str(label) if label else "unknown"
+    text = getattr(item, "text", "").strip()
+    
+    normalized = {
+        "type": elem_type,
+        "text": text,
+        "page": page_num,  # Can be None if prov missing
+    }
+    
+    # For tables, extract cell structure
+    if hasattr(item, "data") and hasattr(item.data, "table_cells"):
+        try:
+            cells = []
+            table_cells = item.data.table_cells
+            if table_cells:
+                # First pass: determine grid dimensions
+                max_row = 0
+                max_col = 0
+                for docling_cell in table_cells:
+                    if hasattr(docling_cell, 'end_row_offset_idx'):
+                        max_row = max(max_row, docling_cell.end_row_offset_idx)
+                    if hasattr(docling_cell, 'end_col_offset_idx'):
+                        max_col = max(max_col, docling_cell.end_col_offset_idx)
+                
+                num_rows = max_row
+                num_cols = max_col
+                
+                # Second pass: convert cells to normalized format
+                cell_map = {}
+                for cell_idx, docling_cell in enumerate(table_cells):
+                    cell_id = f"c{cell_idx}"
+                    cell_obj = {
+                        "cell_id": cell_id,
+                        "row": getattr(docling_cell, "start_row_offset_idx", 0),
+                        "col": getattr(docling_cell, "start_col_offset_idx", 0),
+                        "row_span": getattr(docling_cell, "row_span", 1),
+                        "col_span": getattr(docling_cell, "col_span", 1),
+                        "text": str(getattr(docling_cell, "text", "")),
+                        "column_header": getattr(docling_cell, "column_header", False),
+                        "row_header": getattr(docling_cell, "row_header", False),
+                        "row_section": getattr(docling_cell, "row_section", False),
+                    }
+                    cells.append(cell_obj)
+                    
+                    # Mark all positions this cell occupies
+                    start_row = cell_obj["row"]
+                    start_col = cell_obj["col"]
+                    for r in range(start_row, start_row + cell_obj["row_span"]):
+                        for c in range(start_col, start_col + cell_obj["col_span"]):
+                            cell_map[(r, c)] = cell_id
+                
+                # Store normalized table data
+                normalized["table_cells"] = cells
+                normalized["table_rows"] = num_rows
+                normalized["table_cols"] = num_cols
+        except Exception:
+            pass  # If table extraction fails, just keep text
+    
+    return normalized
+
+
+def parse_pdf(pdf_path: str, product: str, use_cache: bool = True, ocr_enabled: bool = False, pages_per_range: int = 20) -> dict:
+    """
+    Main parse function. Handles large PDFs using page-range extraction.
+    
+    Args:
+        pdf_path: Path to PDF file
+        product: Product type (auto, santé SR, santé SNR, MRH)
+        use_cache: If True, load pre-parsed Docling document from cache (skips re-parsing)
+        ocr_enabled: If True, enable OCR for scanned PDFs (slower)
+        pages_per_range: For large PDFs (>30 pages), process this many pages at a time to conserve GPU memory
+    
+    Returns:
+        dict with doc_id, source_file, product, and normalized elements
+    """
+    pdf_path = Path(pdf_path)
+    if not pdf_path.exists():
+        raise FileNotFoundError(f"PDF not found: {pdf_path}")
+    
+    doc_id = compute_doc_id(str(pdf_path))
+    total_pages = get_pdf_page_count(str(pdf_path))
+    
+    # For large PDFs, use page-range extraction to conserve GPU memory
+    if total_pages > 30:
+        return _parse_pdf_by_ranges(str(pdf_path), product, ocr_enabled, pages_per_range, doc_id, total_pages)
+    else:
+        return _parse_pdf_full(str(pdf_path), product, use_cache, ocr_enabled, doc_id)
+
+
+def _parse_pdf_full(pdf_path: str, product: str, use_cache: bool, ocr_enabled: bool, doc_id: str) -> dict:
+    """Parse entire PDF at once (for PDFs <= 30 pages)."""
+    # Try to load cached Docling document first (if extraction already ran)
+    doc = None
+    if use_cache and CACHE_AVAILABLE:
+        try:
+            cache = get_cache()
+            # Cache key includes OCR setting to distinguish modes
+            cache_key = f"{str(pdf_path)}_ocr{ocr_enabled}"
+            cached_result = cache.get(cache_key)
+            if cached_result is not None:
+                # Cached result is a ConversionResult, extract document
+                doc = cached_result.document if hasattr(cached_result, 'document') else cached_result
+                print(f"      [+] Using cached document (re-parsing skipped)")
+        except Exception as e:
+            pass  # Continue with fresh parsing
+    
+    # If not cached, extract with Docling
+    if doc is None:
+        result = extract_with_docling(str(pdf_path), ocr_enabled=ocr_enabled)
+        doc = result.document
+    
+    # Normalize elements by iterating all items with page numbers
+    elements = _extract_elements_from_doc(doc)
+    
+    parsed_doc = {
+        "doc_id": doc_id,
+        "source_file": Path(pdf_path).name,
+        "product": product,
+        "total_pages": len(doc.pages),  # This is a dict keyed by page_no
+        "elements": elements,
+        "extraction_method": "full",
+    }
+    
+    return parsed_doc
+
+
+def _parse_pdf_by_ranges(pdf_path: str, product: str, ocr_enabled: bool, pages_per_range: int, doc_id: str, total_pages: int) -> dict:
+    """Parse large PDF (>30 pages) in page ranges to conserve GPU memory."""
+    print(f"      >> Large PDF detected ({total_pages} pages): processing in {pages_per_range}-page ranges")
+    
+    all_elements = []
+    range_count = 0
+    
+    # Process PDF in ranges
+    for start_page in range(1, total_pages + 1, pages_per_range):
+        end_page = min(start_page + pages_per_range - 1, total_pages)
+        range_count += 1
+        
+        print(f"      >> Range {range_count}: pages {start_page}-{end_page}...", end='', flush=True)
+        
+        try:
+            result = extract_pdf_page_range(
+                pdf_path,
+                start_page=start_page,
+                end_page=end_page,
+                ocr_enabled=ocr_enabled
+            )
+            
+            if result and hasattr(result, 'document') and result.document:
+                doc = result.document
+                range_elements = _extract_elements_from_doc(doc)
+                all_elements.extend(range_elements)
+                print(f" OK ({len(range_elements)} elements)")
+            else:
+                print(f" FAILED (no document)")
+        except Exception as e:
+            print(f" FAILED ({str(e)[:40]})")
+    
+    parsed_doc = {
+        "doc_id": doc_id,
+        "source_file": Path(pdf_path).name,
+        "product": product,
+        "total_pages": total_pages,
+        "elements": all_elements,
+        "extraction_method": f"page_ranges ({pages_per_range})",
+    }
+    
+    return parsed_doc
+
+
+def _extract_elements_from_doc(doc) -> list:
+    """Extract normalized elements from a Docling document."""
+    elements = []
+    
+    for item, level in doc.iterate_items():
+        # Check if this is a table
+        label = getattr(item, "label", None)
+        elem_type = str(label) if label else "unknown"
+        
+        # Skip items with no text AND no table structure
+        text = getattr(item, "text", "").strip()
+        has_table = hasattr(item, "data") and hasattr(item.data, "table_cells")
+        
+        if not text and not has_table:
+            continue
+        
+        # Extract page number from provenance
+        page_num = None
+        if hasattr(item, "prov") and item.prov:
+            page_num = int(item.prov[0].page_no)
+        
+        normalized = normalize_element(item, page_num)
+        elements.append(normalized)
+    
+    return elements
+
+
+def save_parsed(parsed_doc: dict, output_dir: str) -> str:
+    """Save parsed document to JSONL for inspection."""
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    
+    output_file = output_dir / f"{parsed_doc['doc_id']}.jsonl"
+    with open(output_file, "w", encoding="utf-8") as f:
+        for elem in parsed_doc["elements"]:
+            f.write(json.dumps(elem, ensure_ascii=False) + "\n")
+    
+    # Also save metadata
+    meta_file = output_dir / f"{parsed_doc['doc_id']}_meta.json"
+    with open(meta_file, "w", encoding="utf-8") as f:
+        json.dump({
+            "doc_id": parsed_doc["doc_id"],
+            "source_file": parsed_doc["source_file"],
+            "product": parsed_doc["product"],
+            "total_pages": parsed_doc["total_pages"],
+            "total_elements": len(parsed_doc["elements"]),
+            "extraction_method": parsed_doc.get("extraction_method", "unknown"),
+        }, f, ensure_ascii=False, indent=2)
+    
+    return str(output_file)
+
+
+if __name__ == "__main__":
+    # Example usage
+    if len(sys.argv) < 3:
+        print("Usage: python parser.py <pdf_path> <product>")
+        print("Example: python parser.py data/knowledge/CG3auto.pdf auto")
+        sys.exit(1)
+    
+    pdf_path = sys.argv[1]
+    product = sys.argv[2]
+    
+    print(f"Parsing {pdf_path} (product: {product})...")
+    parsed = parse_pdf(pdf_path, product)
+    
+    output_file = save_parsed(parsed, "data/parsed")
+    print(f"Saved to {output_file}")
+    print(f"Doc ID: {parsed['doc_id']}")
+    print(f"Total elements: {len(parsed['elements'])}")
+    print(f"Extraction method: {parsed.get('extraction_method', 'unknown')}")

@@ -1,0 +1,28 @@
+{
+  "timestamp": "2026-12-28T11:33:20.190783",
+  "pdf": "CG4MRH",
+  "stages": {
+    "0": {
+      "name": "Input",
+      "status": "success",
+      "result": "Input ready: CG4MRH.pdf"
+    },
+    "1": {
+      "name": "Validation",
+      "status": "success",
+      "result": {
+        "page_count": 79,
+        "file_size_mb": 3.95,
+        "hash": "6d79daea8e404c55"
+      }
+    },
+    "2": {
+      "name": "Extraction\u2192Finalization",
+      "status": "success",
+      "result": {
+        "source": "run_full_pipeline",
+        "status": "completed"
+      }
+    }
+  }
+}
