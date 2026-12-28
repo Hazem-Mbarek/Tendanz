@@ -1,6 +1,7 @@
 """
 Run pipeline on a single PDF.
 Used by TypeScript backend to chunk uploaded file.
+Integrates with the new run_full_pipeline for exact Tendanz logic.
 """
 
 import sys
@@ -22,54 +23,46 @@ sys.path.insert(0, str(Path(__file__).parent))
 import logging
 logging.getLogger('docling').setLevel(logging.WARNING)
 logging.getLogger('tensorflow').setLevel(logging.ERROR)
+logging.getLogger('transformers').setLevel(logging.ERROR)
 
-from pipeline import IngestPipeline
+from run_full_pipeline import run_full_pipeline
 
 
 def main():
-    # Initialize pipeline
-    base_dir = Path(__file__).parent.parent
-    extraction_dir = base_dir / "backend" / "pdf_extraction_output"
-    chunks_dir = base_dir / "data" / "chunks"
-    threats_dir = base_dir / "data" / "threats"
+    pdf_path_obj = Path(pdf_path)
+    pdf_name = pdf_path_obj.name
     
-    pipeline = IngestPipeline(
-        output_base=str(base_dir / "data"),
-        extraction_output_dir=str(extraction_dir),
-        chunks_output_dir=str(chunks_dir),
-        threats_output_dir=str(threats_dir),
-    )
-    
-    pdf_name = Path(pdf_path).name
     print("=" * 80)
-    print(f"RUNNING CHUNKING PIPELINE ON: {pdf_name}")
+    print(f"RUNNING FULL PIPELINE: {pdf_name}")
     print("=" * 80)
     print()
     
     try:
-        chunks, doc_id = pipeline.ingest(pdf_path, product_type)
+        success, chunks, stats = run_full_pipeline(
+            pdf_path=pdf_path,
+            output_dir=None,  # Uses default: data/chunks
+            config_path=None,  # Uses default config
+            pipeline_root=None  # Uses default: pipeline/
+        )
         
-        # Statistics
-        tokens = sorted([c.get("token_count", 0) for c in chunks])
-        types = {}
-        for c in chunks:
-            t = c.get("type", "unknown")
-            types[t] = types.get(t, 0) + 1
-        
-        pages_set = set()
-        for c in chunks:
-            pages_set.add(c.get("page_start", 0))
-        
-        print()
-        print("=" * 80)
-        print("RESULT")
-        print("=" * 80)
-        print(f"Chunks: {len(chunks)}")
-        print(f"Types: {types}")
-        print(f"Pages: {min(pages_set) if pages_set else 0}-{max(pages_set) if pages_set else 0}")
-        print(f"Max tokens: {max(tokens) if tokens else 0}")
-        print(f"Doc ID: {doc_id}")
-        print()
+        if success:
+            print()
+            print("=" * 80)
+            print("PIPELINE RESULT")
+            print("=" * 80)
+            print(f"Success: {success}")
+            print(f"Chunks: {stats['chunk_count']}")
+            print(f"Median tokens: {stats['median_tokens']}")
+            print(f"Avg tokens: {stats['avg_tokens']}")
+            print(f"Under 100: {stats['under_100']}")
+            print(f"Over 800: {stats['over_800']}")
+            print()
+        else:
+            print()
+            print("=" * 80)
+            print("PIPELINE FAILED")
+            print("=" * 80)
+            sys.exit(1)
         
     except Exception as e:
         print(f"ERROR: {e}")

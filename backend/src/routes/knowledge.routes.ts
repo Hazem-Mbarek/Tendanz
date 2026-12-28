@@ -40,7 +40,8 @@ const extractionProgress = new Map<string, {
 const upload = multer({
   storage: multer.diskStorage({
     destination: (req: any, file: any, cb: any) => {
-      const uploadDir = path.resolve(__dirname, "../../..", "data/knowledge/files")
+      // Save uploads to data/knowledge/ where other PDFs are stored
+      const uploadDir = path.resolve(__dirname, "../../..", "data/knowledge")
       if (!fs.existsSync(uploadDir)) {
         fs.mkdirSync(uploadDir, { recursive: true })
       }
@@ -105,9 +106,18 @@ router.post("/upload", upload.single("file"), async (req: Request, res: Response
 // GET /api/knowledge/files - List all uploaded files
 router.get("/files", async (req: Request, res: Response) => {
   try {
-    const filesDir = path.resolve(__dirname, "../../..", "data/knowledge/files")
+    // Disable caching for file list (always fresh from disk)
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.set('Pragma', 'no-cache');
+    res.set('Expires', '0');
+    
+    // PDFs are stored in data/knowledge/ directory
+    const filesDir = path.resolve(__dirname, "../../..", "data/knowledge")
+    
+    console.log("[KNOWLEDGE-FILES] Reading from:", filesDir)
     
     if (!fs.existsSync(filesDir)) {
+      console.log("[KNOWLEDGE-FILES] Directory does not exist!")
       return res.json({
         success: true,
         files: [],
@@ -115,6 +125,8 @@ router.get("/files", async (req: Request, res: Response) => {
     }
 
     const files = fs.readdirSync(filesDir)
+    console.log("[KNOWLEDGE-FILES] Found entries:", files)
+    
     const fileMap = new Map<string, any>() // Deduplicate by filename
     
     files.forEach((filename) => {
@@ -124,11 +136,16 @@ router.get("/files", async (req: Request, res: Response) => {
       }
       
       const filePath = path.join(filesDir, filename)
+      
+      // Skip if it's a directory
       const stat = fs.statSync(filePath)
+      if (stat.isDirectory()) {
+        return
+      }
       
       fileMap.set(filename, {
         id: filename,
-        name: filename,  // Use filename as-is (no timestamp prefix anymore)
+        name: filename,
         size: `${(stat.size / 1024 / 1024).toFixed(2)} MB`,
         lastUpdated: new Date(stat.mtime).toLocaleString(),
         type: "document",
@@ -136,9 +153,15 @@ router.get("/files", async (req: Request, res: Response) => {
     })
 
     const fileList = Array.from(fileMap.values())
+      .sort((a, b) => {
+        // Sort by lastUpdated in descending order (newest first)
+        const dateA = new Date(a.lastUpdated).getTime()
+        const dateB = new Date(b.lastUpdated).getTime()
+        return dateB - dateA
+      })
 
-    console.log("[KNOWLEDGE] Loaded", fileList.length, "files from knowledge base")
-    console.log("[KNOWLEDGE] File IDs:", fileList.map(f => f.id))
+    console.log("[KNOWLEDGE-FILES] Returning", fileList.length, "PDF files")
+    console.log("[KNOWLEDGE-FILES] File IDs:", fileList.map(f => f.id))
 
     res.json({
       success: true,
@@ -240,29 +263,63 @@ router.get("/extraction-progress/:fileId", (req: Request, res: Response) => {
 router.delete("/files/:id", async (req: Request, res: Response) => {
   try {
     const fileId = req.params.id
-    const filePath = path.resolve(__dirname, "../../..", "data/knowledge/files", fileId)
+    // PDFs are stored in data/knowledge/ directory
+    const filePath = path.resolve(__dirname, "../../..", "data/knowledge", fileId)
+    const baseDir = path.resolve(__dirname, "../../..", "data/knowledge")
     
     // Security: prevent directory traversal
-    if (!filePath.includes("data/knowledge/files")) {
+    if (!filePath.startsWith(baseDir)){
       return res.status(403).json({
         success: false,
         error: "Access denied",
       })
     }
 
-    if (!fs.existsSync(filePath)) {
-      return res.status(404).json({
-        success: false,
-        error: "File not found",
-      })
+    // Get the base filename without extension
+    const fileNameWithoutExt = path.basename(fileId, path.extname(fileId))
+    const pipelineRoot = path.resolve(__dirname, "../../..", "pipeline")
+    
+    // Delete the PDF file
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath)
+      console.log("[KNOWLEDGE] File deleted:", fileId)
     }
-
-    fs.unlinkSync(filePath)
-    console.log("[KNOWLEDGE] File deleted:", fileId)
+    
+    // Delete all pipeline output files for this document
+    const outputDirs = [
+      path.join(pipelineRoot, "2_extraction", "outputs"),
+      path.join(pipelineRoot, "3_hierarchy", "outputs"),
+      path.join(pipelineRoot, "6_chunks", "outputs"),
+      path.join(pipelineRoot, "7_embeddings", "outputs"),
+    ]
+    
+    for (const dir of outputDirs) {
+      if (fs.existsSync(dir)) {
+        const files = fs.readdirSync(dir)
+        for (const file of files) {
+          // Match files that start with the document name
+          if (file.startsWith(fileNameWithoutExt)) {
+            const filePath = path.join(dir, file)
+            fs.unlinkSync(filePath)
+            console.log("[KNOWLEDGE] Deleted pipeline output:", filePath)
+          }
+        }
+      }
+    }
+    
+    // Delete data/chunks cache for this file
+    const chunksDir = path.resolve(__dirname, "../../..", "data", "chunks")
+    if (fs.existsSync(chunksDir)) {
+      const chunkFile = path.join(chunksDir, `${fileNameWithoutExt}.jsonl`)
+      if (fs.existsSync(chunkFile)) {
+        fs.unlinkSync(chunkFile)
+        console.log("[KNOWLEDGE] Deleted chunks cache:", chunkFile)
+      }
+    }
 
     res.json({
       success: true,
-      message: "File deleted successfully",
+      message: "File and all associated outputs deleted successfully",
     })
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error)
@@ -614,172 +671,146 @@ function triggerPDFExtractionWithChunking(filePath: string, productType?: string
       fileId: fileName,
       fileName: fileName,
       status: 'validating',
-      currentStep: 'Validating PDF',
+      currentStep: 'Starting pipeline...',
       progress: 2,
-      message: 'Checking file validity',
+      message: 'Initializing extraction and chunking',
       startTime: Date.now(),
       updateTime: Date.now(),
       phase: 'extraction',
     })
 
-    // Build path to Python script
+    // Build path to new pipeline integration script
     const backendDir = path.resolve(__dirname, "../..")
-    const extractionScript = path.join(backendDir, "src/pdf_ingestion/pipeline.py")
+    const pipelineScript = path.join(backendDir, "../ingest/pipeline_integration.py")
     
-    // Run Python extraction script
-    // Timeout: 10 minutes (600s) for large PDFs (79+ pages) with Docling neural extraction
-    const pythonProcess = spawn("python", [extractionScript, filePath], {
+    console.log(`[KNOWLEDGE] Running: python ${pipelineScript} ${filePath} ${detectedProductType}`)
+    
+    // Run the new pipeline integration directly
+    const pythonProcess = spawn("python", [pipelineScript, filePath, detectedProductType], {
       cwd: backendDir,
-      timeout: 600000, // 10 minute timeout
+      timeout: 2400000, // 40 minute timeout for large PDFs with embedding
     })
 
     let stderr = ""
     let stdout = ""
+    let lastProgress = 0
 
     pythonProcess.stdout?.on("data", (data: Buffer) => {
       stdout += data.toString()
       const output = data.toString()
-      console.log("[EXTRACTION-STDOUT]", output)
+      console.log("[PIPELINE]", output)
       
-      // Parse progress from Python output
-      if (output.includes("VALIDATION")) {
-        extractionProgress.set(fileName, {
-          ...extractionProgress.get(fileName)!,
-          status: 'validating',
-          currentStep: 'Validating PDF',
-          progress: 5,
-          message: 'Validating PDF file',
-          updateTime: Date.now(),
-        })
-      } else if (output.includes("TEXT EXTRACTION")) {
-        extractionProgress.set(fileName, {
-          ...extractionProgress.get(fileName)!,
-          status: 'extracting',
-          currentStep: 'Extracting text',
-          progress: 15,
-          message: 'Extracting text from PDF',
-          updateTime: Date.now(),
-        })
-      } else if (output.includes("CLASSIFICATION")) {
-        extractionProgress.set(fileName, {
-          ...extractionProgress.get(fileName)!,
-          status: 'classifying',
-          currentStep: 'Classifying document',
-          progress: 25,
-          message: 'Analyzing document type and category',
-          updateTime: Date.now(),
-        })
-      } else if (output.includes("STRUCTURE DETECTION")) {
-        extractionProgress.set(fileName, {
-          ...extractionProgress.get(fileName)!,
-          status: 'structuring',
-          currentStep: 'Detecting structure',
-          progress: 33,
-          message: 'Finding headings and sections',
-          updateTime: Date.now(),
-        })
-      } else if (output.includes("TABLE EXTRACTION")) {
-        extractionProgress.set(fileName, {
-          ...extractionProgress.get(fileName)!,
-          status: 'tables',
-          currentStep: 'Extracting tables',
-          progress: 40,
-          message: 'Processing tables',
-          updateTime: Date.now(),
-        })
-      } else if (output.includes("EXTRACTION COMPLETE")) {
-        extractionProgress.set(fileName, {
-          ...extractionProgress.get(fileName)!,
-          status: 'extracting',
-          currentStep: 'Extraction complete',
-          progress: 50,
-          message: 'Extraction finished, starting chunking...',
-          updateTime: Date.now(),
-        })
+      // Parse JSON status messages from pipeline_integration.py
+      try {
+        const lines = output.split('\n')
+        for (const line of lines) {
+          if (line.trim().startsWith('{')) {
+            const status = JSON.parse(line)
+            
+            if (status.status && status.progress !== undefined) {
+              lastProgress = status.progress
+              
+              // Map extraction (0-50) and chunking (50-100) phases
+              let mappedStatus = status.status
+              if (status.phase === 'extraction') {
+                // Keep extraction phase as-is
+                mappedStatus = 'extracting'
+              } else if (status.phase === 'chunking') {
+                mappedStatus = 'chunking'
+              }
+              
+              extractionProgress.set(fileName, {
+                ...extractionProgress.get(fileName)!,
+                status: mappedStatus,
+                currentStep: status.message,
+                progress: status.progress,
+                message: status.message,
+                phase: status.phase,
+                updateTime: Date.now(),
+              })
+              
+              console.log(`[KNOWLEDGE-PROGRESS] ${fileName}: ${status.progress}% - ${status.message}`)
+            }
+          }
+        }
+      } catch (e) {
+        // Not JSON, skip
       }
     })
 
     pythonProcess.stderr?.on("data", (data: Buffer) => {
       stderr += data.toString()
-      console.log("[EXTRACTION-STDERR]", data.toString())
+      console.log("[PIPELINE-STDERR]", data.toString())
     })
 
     pythonProcess.on("close", (code: number) => {
       if (code === 0) {
-        console.log("[KNOWLEDGE] PDF extraction completed successfully")
+        console.log("[KNOWLEDGE] Pipeline completed successfully")
+        
+        // Extract stats from last status message
+        let stats = {
+          chunk_count: 0,
+          median_tokens: 0,
+          avg_tokens: 0
+        }
+        
+        try {
+          const lines = stdout.split('\n')
+          for (let i = lines.length - 1; i >= 0; i--) {
+            if (lines[i].trim().startsWith('{')) {
+              const status = JSON.parse(lines[i])
+              if (status.stats) {
+                stats = status.stats
+                break
+              }
+            }
+          }
+        } catch (e) {
+          // Couldn't parse stats
+        }
+        
         extractionProgress.set(fileName, {
           ...extractionProgress.get(fileName)!,
-          status: 'chunking',
-          currentStep: 'Starting chunking',
-          progress: 50,
-          message: 'Starting hierarchical chunking phase...',
+          status: 'complete',
+          currentStep: 'Complete',
+          progress: 100,
+          message: `Successfully extracted and chunked ${stats.chunk_count} chunks`,
           phase: 'chunking',
           updateTime: Date.now(),
         })
-
-        // Trigger chunking after extraction completes
-        console.log("[KNOWLEDGE] Triggering chunking after extraction...")
         
-        chunkingService.startChunking(filePath, detectedProductType, (progress: number, step: string) => {
-          // Map chunking progress (0-100) to 50-100 range
-          const totalProgress = 50 + (progress * 0.5)
-          extractionProgress.set(fileName, {
-            ...extractionProgress.get(fileName)!,
-            status: totalProgress === 100 ? 'complete' : 'chunking',
-            currentStep: step,
-            progress: totalProgress,
-            message: step,
-            phase: 'chunking',
-            updateTime: Date.now(),
-          })
-        }).then(() => {
-          console.log("[KNOWLEDGE] Chunking completed successfully")
-          extractionProgress.set(fileName, {
-            ...extractionProgress.get(fileName)!,
-            status: 'complete',
-            currentStep: 'Complete',
-            progress: 100,
-            message: 'File extraction and chunking finished successfully',
-            phase: 'chunking',
-            updateTime: Date.now(),
-          })
-        }).catch((error) => {
-          console.error("[KNOWLEDGE] Error during chunking:", error)
-          extractionProgress.set(fileName, {
-            ...extractionProgress.get(fileName)!,
-            status: 'failed',
-            currentStep: 'Chunking failed',
-            progress: 50,
-            message: `Chunking error: ${error.message}`,
-            phase: 'chunking',
-            updateTime: Date.now(),
-          })
-        })
-
         resolve()
       } else {
-        const errorMsg = `Extraction process exited with code ${code}: ${stderr}`
-        console.error("[KNOWLEDGE] PDF extraction failed:", errorMsg)
+        console.error("[KNOWLEDGE] Pipeline failed with code:", code)
+        const errorMsg = `Pipeline process exited with code ${code}`
+        
         extractionProgress.set(fileName, {
           ...extractionProgress.get(fileName)!,
           status: 'failed',
-          progress: 0,
-          error: errorMsg,
+          currentStep: 'Failed',
+          progress: lastProgress,
+          message: errorMsg,
+          error: stderr || errorMsg,
           updateTime: Date.now(),
         })
+        
         reject(new Error(errorMsg))
       }
     })
 
-    pythonProcess.on("error", (error: Error) => {
-      console.error("[KNOWLEDGE] Failed to start extraction process:", error)
+    pythonProcess.on("error", (error) => {
+      console.error("[KNOWLEDGE] Failed to start pipeline process:", error)
+      
       extractionProgress.set(fileName, {
         ...extractionProgress.get(fileName)!,
         status: 'failed',
+        currentStep: 'Error',
         progress: 0,
+        message: error.message,
         error: error.message,
         updateTime: Date.now(),
       })
+      
       reject(error)
     })
   })

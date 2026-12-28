@@ -5,3 +5,17 @@ node_modules/
 .env.local
 backend/.env
 frontend/.env.local
+
+# Intermediate processing (not saved to repo)
+pipeline_outputs/
+data/chunks/*.jsonl
+data/parsed/
+__pycache__/
+*.pyc
+chunker/__pycache__/
+backend/**/__pycache__/
+
+# Note: Pipeline outputs ARE saved and tracked:
+# - pipeline/2_extraction/outputs/
+# - pipeline/3_hierarchy/outputs/
+# - pipeline/6_chunks/outputs/

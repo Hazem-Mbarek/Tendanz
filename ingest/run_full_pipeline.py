@@ -26,10 +26,10 @@ import pdf_inspection
 import parser
 import structure
 
-# Import Tendanz chunker pipeline
+# Import chunker pipeline
 from chunker_pipeline import run_chunker_pipeline
 
-# Import PDF stripper from Tendanz
+# Import PDF stripper
 sys.path.insert(0, str(Path(__file__).parent.parent / "tendanz_main" / "Tendanz-main" / "ingest"))
 try:
     from pdf_stripper import PDFStripper
@@ -75,7 +75,7 @@ def run_full_pipeline(pdf_path: str, output_dir: str = None, config_path: str = 
     
     # === STAGE 1: Validate PDF ===
     
-    print(f"[Stage 1] PDF Validation")
+    print(f"[Stage 1] Extraction")
     sys.stdout.flush()
     try:
         is_valid, validation_result = pdf_inspection.validate_and_inspect(pdf_path)
@@ -90,9 +90,9 @@ def run_full_pipeline(pdf_path: str, output_dir: str = None, config_path: str = 
         print(f"  ERROR: {str(e)}")
         return False, [], {}
     
-    # === STAGE 1.5: Strip Non-Page Content (Tendanz logic) ===
+    # === STAGE 1.5: Strip Non-Page Content (PDF Stripper) ===
     
-    print(f"[Stage 1.5] Strip Non-Page Content")
+    print(f"[Stage 1.5] Extraction")
     sys.stdout.flush()
     pdf_path_to_use = pdf_path
     if PDFStripper is not None:
@@ -114,9 +114,9 @@ def run_full_pipeline(pdf_path: str, output_dir: str = None, config_path: str = 
     else:
         print(f"  SKIP: PDFStripper not available")
     
-    # === STAGE 2: Extract text + structure (using exact Tendanz logic) ===
+    # === STAGE 2: Extract text + structure ===
     
-    print(f"[Stage 2] Docling Extraction + Structure")
+    print(f"[Stage 2] Extraction")
     sys.stdout.flush()
     try:
         # Clear cache before extraction to ensure fresh parse
@@ -128,7 +128,7 @@ def run_full_pipeline(pdf_path: str, output_dir: str = None, config_path: str = 
         except:
             pass
         
-        # Use parse_pdf from Tendanz's parser module (ocr_enabled=True for better extraction)
+        # Use parse_pdf for extraction
         # Use cleaned PDF if stripping succeeded
         parsed_doc = parser.parse_pdf(str(pdf_path_to_use), product="unknown", use_cache=False, ocr_enabled=True)
         
@@ -145,12 +145,12 @@ def run_full_pipeline(pdf_path: str, output_dir: str = None, config_path: str = 
         print(f"  ERROR: {str(e)}")
         return False, [], {}
     
-    # === STAGE 3: Build Hierarchy (using exact Tendanz logic) ===
+    # === STAGE 3: Build Hierarchy ===
     
-    print(f"[Stage 3] Build Hierarchy + Structure")
+    print(f"[Stage 3] Hierarchy")
     sys.stdout.flush()
     try:
-        # Use structure_parsed_doc from Tendanz's structure module
+        # Build hierarchy from extraction
         structured_doc, parents = structure.structure_parsed_doc(parsed_doc)
         
         heading_count = len([e for e in structured_doc.get('elements', []) if e.get('is_heading')])
@@ -165,12 +165,12 @@ def run_full_pipeline(pdf_path: str, output_dir: str = None, config_path: str = 
         print(f"  ERROR: {str(e)}")
         return False, [], {}
     
-    # === STAGES 4-6: Use Tendanz exact chunking pipeline ===
+    # === STAGES 4-8: Chunking Pipeline ===
     
-    print(f"[Stages 4-6] Tendanz Chunking Pipeline")
+    print(f"[Stages 4-8] Chunking")
     sys.stdout.flush()
     try:
-        # Use exact Tendanz pipeline: filter → hierarchy → units → pack → merge → finalize
+        # Chunking pipeline: filter → hierarchy → units → pack → merge → finalize
         # NOTE: Pass structured_doc (which has is_heading, rank, breadcrumb fields)
         final_chunks = run_chunker_pipeline(structured_doc, config_path=None)
         print(f"  OK: Generated {len(final_chunks)} final chunks")

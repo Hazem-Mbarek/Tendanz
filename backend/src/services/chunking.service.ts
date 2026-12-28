@@ -165,32 +165,17 @@ class ChunkingService {
     return new Promise((resolve) => {
       const fileName = path.basename(pdfPath, ".pdf")
 
-      // Build path to chunking script
+      // Build path to new pipeline integration script (not old pipeline)
       const backendDir = path.resolve(__dirname, "../..")
-      const chunkingScript = path.join(
+      const pipelineScript = path.join(
         backendDir,
-        "../ingest/run_single_pdf.py"
+        "../ingest/pipeline_integration.py"
       )
 
-      console.log(`[CHUNKING] Running: python ${chunkingScript} ${pdfPath} ${productType}`)
+      console.log(`[CHUNKING] Running: python ${pipelineScript} ${pdfPath} ${productType}`)
 
-      // Set environment variables for Python process
-      const env = { ...process.env }
-      
-      // Import config to get LLM settings
-      const { config } = require("../config")
-      if (config.pdfProcessing.useLlmHierarchy) {
-        env["USE_LLM_HIERARCHY"] = "true"
-        env["LLM_CONFIDENCE_THRESHOLD"] = config.pdfProcessing.llmConfidenceThreshold.toString()
-        env["LLM_BATCH_SIZE"] = config.pdfProcessing.llmBatchSize.toString()
-        env["NVIDIA_API_KEY"] = config.nvidia.apiKey
-        env["NVIDIA_API_BASE"] = config.nvidia.baseUrl
-        console.log("[CHUNKING] LLM hierarchy resolution enabled")
-      }
-
-      const pythonProcess = spawn("python", [chunkingScript, pdfPath, productType], {
+      const pythonProcess = spawn("python", [pipelineScript, pdfPath, productType], {
         cwd: path.dirname(backendDir),
-        env: env,
         timeout: 1800000, // 30 minute timeout for large PDFs
       })
 
@@ -200,33 +185,24 @@ class ChunkingService {
       pythonProcess.stdout?.on("data", (data) => {
         const output = data.toString()
         stdout += output
-        console.log("[CHUNKING-STDOUT]", output)
-
-        // Update progress based on output
-        if (output.includes("RUNNING FULL PIPELINE")) {
-          onProgress?.(10, "Starting chunking pipeline")
-          this.updateProgress(fileName, 10, "Starting chunking pipeline")
-        } else if (output.includes("Parsing PDF")) {
-          onProgress?.(20, "Parsing PDF with Docling")
-          this.updateProgress(fileName, 20, "Parsing PDF with Docling")
-        } else if (output.includes("Cleaning")) {
-          onProgress?.(30, "Cleaning elements")
-          this.updateProgress(fileName, 30, "Cleaning elements")
-        } else if (output.includes("Building structure")) {
-          onProgress?.(40, "Building document structure")
-          this.updateProgress(fileName, 40, "Building document structure")
-        } else if (output.includes("Creating hierarchical chunks")) {
-          onProgress?.(50, "Creating hierarchical chunks")
-          this.updateProgress(fileName, 50, "Creating hierarchical chunks")
-        } else if (output.includes("Merging chunks")) {
-          onProgress?.(65, "Merging chunks with same breadcrumb")
-          this.updateProgress(fileName, 65, "Merging chunks with same breadcrumb")
-        } else if (output.includes("Post-processing")) {
-          onProgress?.(80, "Post-processing chunks")
-          this.updateProgress(fileName, 80, "Post-processing chunks")
-        } else if (output.includes("Saving results")) {
-          onProgress?.(90, "Saving results")
-          this.updateProgress(fileName, 90, "Saving results")
+        
+        // Try to parse JSON status messages from pipeline_integration.py
+        try {
+          const lines = output.split('\n')
+          for (const line of lines) {
+            if (line.trim().startsWith('{')) {
+              const status = JSON.parse(line)
+              
+              if (status.status && status.progress !== undefined) {
+                console.log("[CHUNKING-STATUS]", status)
+                onProgress?.(status.progress, status.message)
+                this.updateProgress(fileName, status.progress, status.message)
+              }
+            }
+          }
+        } catch (e) {
+          // Not JSON output, just log it
+          console.log("[CHUNKING-STDOUT]", output)
         }
       })
 
@@ -240,15 +216,30 @@ class ChunkingService {
         if (code === 0) {
           console.log("[CHUNKING] Pipeline completed successfully")
 
-          // Extract chunk count from output
-          const chunkMatch = stdout.match(/Total chunks: (\d+)/)
-          const chunkCount = chunkMatch ? parseInt(chunkMatch[1]) : 0
+          // Try to extract stats from last status message
+          let chunkCount = 0
+          try {
+            const lines = stdout.split('\n')
+            for (let i = lines.length - 1; i >= 0; i--) {
+              if (lines[i].trim().startsWith('{')) {
+                const status = JSON.parse(lines[i])
+                if (status.stats?.chunk_count) {
+                  chunkCount = status.stats.chunk_count
+                  break
+                }
+              }
+            }
+          } catch (e) {
+            // Couldn't parse, extract from text
+            const chunkMatch = stdout.match(/chunk_count['":][\s]*(\d+)/)
+            chunkCount = chunkMatch ? parseInt(chunkMatch[1]) : 0
+          }
 
           // Output file will be named after PDF file
           const outputFile = path.join(
             backendDir,
             "../data/chunks",
-            `${fileName}_chunks.jsonl`
+            `${fileName}.jsonl`
           )
 
           onProgress?.(100, `Complete: ${chunkCount} chunks generated`)

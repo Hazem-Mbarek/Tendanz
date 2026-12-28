@@ -67,7 +67,7 @@ def rechunk_from_hierarchy(hierarchy_json_path: str, output_dir: str = None):
     
     print(f"\n[Chunk] Creating hierarchical chunks")
     try:
-        # Use HierarchicalChunker (Tendanz logic) directly on structured elements
+        # Create hierarchical chunks from structured elements
         chunks = create_hierarchical_chunks(structured_doc.get('elements', []))
         print(f"  OK: Created {len(chunks)} chunks")
         

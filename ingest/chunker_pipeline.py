@@ -1,6 +1,6 @@
 """
-Tendanz Chunking Pipeline Orchestrator
-Implements exact Tendanz logic: filter → hierarchy → units → pack → merge → finalize
+Chunking Pipeline Orchestrator
+Implements chunking logic: filter → hierarchy → units → pack → merge → finalize
 """
 
 import json
@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 def process_document(doc: Dict, config) -> Tuple[List[Dict], List[str]]:
     """
-    Process one stage 2 JSON document through all Tendanz chunking steps.
+    Process document through all chunking steps.
     
     Args:
         doc: Document from stage 2 JSON (after extraction + hierarchy)
@@ -103,7 +103,7 @@ def process_document(doc: Dict, config) -> Tuple[List[Dict], List[str]]:
 
 def run_chunker_pipeline(doc: Dict, config_path: str = None) -> List[Dict]:
     """
-    Main entry point: Run complete Tendanz chunking pipeline on a document.
+    Main entry point: Run complete chunking pipeline on a document.
     
     Args:
         doc: Document from stage 2 JSON (from extraction + hierarchy)
