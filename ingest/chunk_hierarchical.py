@@ -1,9 +1,9 @@
 """
-Hierarchical chunking following fix.md principles:
-- One section = one chunk
-- Accurate heading levels (not just level 2)
-- Clear breadcrumb hierarchy
-- Split only above 800 tokens
+Hierarchical chunking following plan.md principles:
+- Stack-based heading tracking (proper hierarchy)
+- Accurate rank detection from markers (Rank 1-5+)
+- Clean breadcrumbs without decorative markers
+- Split only above 800 tokens (preserve granularity)
 """
 
 import re
@@ -15,12 +15,13 @@ from tokenizer import count_tokens, get_tokenizer_model_name
 
 
 class HierarchicalChunker:
-    """Create hierarchical chunks with accurate nesting."""
+    """Create hierarchical chunks with plan.md stack-based approach."""
     
     TOKEN_HARD_MAX = 800
     
     def __init__(self):
         self.chunk_counter = 0
+        self.heading_stack = []  # (rank, text, elem_id)
     
     def chunk_id(self) -> str:
         """Generate unique chunk ID."""
@@ -101,36 +102,44 @@ class HierarchicalChunker:
     
     def chunk_elements(self, elements: List[Dict]) -> List[Dict]:
         """
-        Convert elements to hierarchical chunks.
+        Convert elements to hierarchical chunks using stack-based approach.
+        
+        Algorithm (from plan.md):
+        1. For each element, extract its rank from heading marker
+        2. Pop stack: remove all headings with rank >= current rank
+        3. Add current heading to stack
+        4. Build breadcrumb from stack (sorted by rank, no empty levels)
+        5. Remove decorative markers from breadcrumb
         
         Args:
-            elements: Parsed elements (from pipeline structure step)
+            elements: Parsed elements with structure from stage 2
         
         Returns:
             List of chunks with proper hierarchy and page numbers
         """
         chunks = []
-        heading_stack = []  # (level, text)
+        self.heading_stack = []  # Reset stack for each document
         
         for elem in elements:
             text = elem.get("text", "").strip()
-            elem_level = elem.get("level", 4)  # 4 = content
-            page = elem.get("page", 1)  # Use actual page number
+            is_heading = elem.get("is_heading", False)
+            elem_rank = elem.get("rank", 99)  # 99 = unnumbered content
+            page = elem.get("page", 1)
             
             # Skip elements with no text AND no table
             if not text and not elem.get("table_cells"):
                 continue
             
-            # Check if this is a heading (level 1-3)
-            is_heading = elem_level <= 3
+            # Stack operation: Pop headings with rank >= current rank
+            if is_heading and elem_rank < 99:
+                self.heading_stack = [(r, t, eid) for r, t, eid in self.heading_stack if r < elem_rank]
+                # Add current heading
+                self.heading_stack.append((elem_rank, text, elem.get("element_id", "")))
             
-            # Update heading stack
-            if is_heading:
-                heading_stack = [(lv, txt) for lv, txt in heading_stack if lv < elem_level]
-                heading_stack.append((elem_level, text))
-            
-            # Build breadcrumb
-            breadcrumb = ' > '.join([txt for lv, txt in heading_stack]) if heading_stack else "Document"
+            # Build breadcrumb from stack
+            breadcrumb = self._build_breadcrumb(self.heading_stack)
+            if not breadcrumb:
+                breadcrumb = "Document"
             
             # Type detection
             chunk_type = elem.get("section_tag", "text")
@@ -145,7 +154,7 @@ class HierarchicalChunker:
                 if table_cells:
                     cell_pages = [c.get("page", page) for c in table_cells if c.get("page")]
                     if cell_pages:
-                        page = min(cell_pages)  # Use first page of table
+                        page = min(cell_pages)
             else:
                 # Clean HTML entities and formatting
                 body_text = self.clean_text(text)
@@ -181,6 +190,21 @@ class HierarchicalChunker:
                 chunks.extend(sub_chunks)
         
         return chunks
+    
+    @staticmethod
+    def _build_breadcrumb(stack: List[Tuple[int, str, str]]) -> str:
+        """Build clean breadcrumb from stack. Remove decorative markers."""
+        if not stack:
+            return ""
+        
+        parts = []
+        for rank, text, elem_id in stack:
+            # Remove decorative markers from text
+            clean_text = text.lstrip('>').strip()
+            if clean_text:
+                parts.append(clean_text)
+        
+        return ' > '.join(parts)
     
     def _split_large_chunk(self, breadcrumb: str, text: str, chunk_type: str, page: int) -> List[Dict]:
         """

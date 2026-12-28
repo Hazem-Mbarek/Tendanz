@@ -1,34 +1,40 @@
 """
-Chunk Grouping - merge chunks with identical breadcrumbs
+Chunk Grouping - minimal merge to preserve granularity (plan.md approach)
+Only merge chunks with identical breadcrumb AND identical text content.
+This prevents over-consolidation and preserves document structure.
 """
 
 from typing import List, Dict
+import hashlib
 
 
 def group_chunks(chunks: List[Dict]) -> List[Dict]:
     """
-    Group chunks with the same breadcrumb and merge their content.
-    Reduces fragment duplication.
+    Group chunks with identical breadcrumb AND content (exact duplicates only).
+    Preserves granularity while removing true duplicates.
+    
+    Per plan.md: Final outputs should maintain 100-400 chunks per document
+    (not aggressive 20-50 from old approach).
     """
     if not chunks:
         return []
     
-    grouped = {}
+    seen = {}  # (breadcrumb, content_hash) -> chunk
+    result = []
     
     for chunk in chunks:
         breadcrumb = chunk.get("breadcrumb", "")
+        text = chunk.get("text", "")
         
-        if breadcrumb not in grouped:
-            grouped[breadcrumb] = {
-                "type": chunk.get("type"),
-                "text": chunk.get("text", ""),
-                "breadcrumb": breadcrumb,
-                "page": chunk.get("page"),
-                "elements": chunk.get("elements", []),
-            }
-        else:
-            # Merge with existing chunk for this breadcrumb
-            grouped[breadcrumb]["text"] += "\n" + chunk.get("text", "")
-            grouped[breadcrumb]["elements"].extend(chunk.get("elements", []))
+        # Create content hash for exact duplicate detection
+        content_hash = hashlib.md5(text.encode()).hexdigest()
+        key = (breadcrumb, content_hash)
+        
+        if key not in seen:
+            # First occurrence - keep it
+            seen[key] = chunk
+            result.append(chunk)
+        # else: exact duplicate, skip it
     
-    return list(grouped.values())
+    return result
+
