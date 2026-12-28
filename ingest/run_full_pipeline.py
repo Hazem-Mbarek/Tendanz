@@ -29,6 +29,13 @@ import structure
 # Import Tendanz chunker pipeline
 from chunker_pipeline import run_chunker_pipeline
 
+# Import PDF stripper from Tendanz
+sys.path.insert(0, str(Path(__file__).parent.parent / "tendanz_main" / "Tendanz-main" / "ingest"))
+try:
+    from pdf_stripper import PDFStripper
+except ImportError:
+    PDFStripper = None
+
 
 def run_full_pipeline(pdf_path: str, output_dir: str = None, config_path: str = None, pipeline_root: str = None):
     """
@@ -64,10 +71,12 @@ def run_full_pipeline(pdf_path: str, output_dir: str = None, config_path: str = 
     print(f"\n{'='*80}")
     print(f"FULL PIPELINE: Fresh PDF to Chunks")
     print(f"{'='*80}\n")
+    sys.stdout.flush()
     
     # === STAGE 1: Validate PDF ===
     
     print(f"[Stage 1] PDF Validation")
+    sys.stdout.flush()
     try:
         is_valid, validation_result = pdf_inspection.validate_and_inspect(pdf_path)
         if not is_valid:
@@ -81,12 +90,47 @@ def run_full_pipeline(pdf_path: str, output_dir: str = None, config_path: str = 
         print(f"  ERROR: {str(e)}")
         return False, [], {}
     
+    # === STAGE 1.5: Strip Non-Page Content (Tendanz logic) ===
+    
+    print(f"[Stage 1.5] Strip Non-Page Content")
+    sys.stdout.flush()
+    pdf_path_to_use = pdf_path
+    if PDFStripper is not None:
+        try:
+            stripper = PDFStripper(str(pdf_path))
+            cleaned_pdf_path, strip_report = stripper.strip_and_save()
+            
+            # Check if anything was stripped
+            if any(strip_report.values()):
+                print(f"  OK: Removed non-page content")
+                for key, value in strip_report.items():
+                    if value:
+                        print(f"    - {key}: {value}")
+                pdf_path_to_use = Path(cleaned_pdf_path)
+            else:
+                print(f"  OK: No non-page content found")
+        except Exception as e:
+            print(f"  WARNING: Could not strip PDF: {str(e)} - using original")
+    else:
+        print(f"  SKIP: PDFStripper not available")
+    
     # === STAGE 2: Extract text + structure (using exact Tendanz logic) ===
     
     print(f"[Stage 2] Docling Extraction + Structure")
+    sys.stdout.flush()
     try:
+        # Clear cache before extraction to ensure fresh parse
+        try:
+            from backend.src.pdf_ingestion.parser import cache
+            if cache is not None:
+                cache.clear()
+                print(f"  Cache cleared")
+        except:
+            pass
+        
         # Use parse_pdf from Tendanz's parser module (ocr_enabled=True for better extraction)
-        parsed_doc = parser.parse_pdf(str(pdf_path), product="unknown", use_cache=True, ocr_enabled=True)
+        # Use cleaned PDF if stripping succeeded
+        parsed_doc = parser.parse_pdf(str(pdf_path_to_use), product="unknown", use_cache=False, ocr_enabled=True)
         
         element_count = len(parsed_doc.get('elements', []))
         print(f"  OK: Extracted {element_count} elements")
@@ -104,6 +148,7 @@ def run_full_pipeline(pdf_path: str, output_dir: str = None, config_path: str = 
     # === STAGE 3: Build Hierarchy (using exact Tendanz logic) ===
     
     print(f"[Stage 3] Build Hierarchy + Structure")
+    sys.stdout.flush()
     try:
         # Use structure_parsed_doc from Tendanz's structure module
         structured_doc, parents = structure.structure_parsed_doc(parsed_doc)
@@ -123,22 +168,31 @@ def run_full_pipeline(pdf_path: str, output_dir: str = None, config_path: str = 
     # === STAGES 4-6: Use Tendanz exact chunking pipeline ===
     
     print(f"[Stages 4-6] Tendanz Chunking Pipeline")
+    sys.stdout.flush()
     try:
         # Use exact Tendanz pipeline: filter → hierarchy → units → pack → merge → finalize
         # NOTE: Pass structured_doc (which has is_heading, rank, breadcrumb fields)
         final_chunks = run_chunker_pipeline(structured_doc, config_path=None)
         print(f"  OK: Generated {len(final_chunks)} final chunks")
         
-        # Save JSONL
+        # Save JSONL to both data/chunks/ and pipeline/6_chunks/outputs/
         stem = Path(parsed_doc['source_file']).stem
-        output_file = output_dir / f"{stem}.jsonl"
         
+        # Save to data/chunks/
+        output_file = output_dir / f"{stem}.jsonl"
         with open(output_file, 'w', encoding='utf-8') as f:
             for chunk in final_chunks:
                 f.write(json.dumps(chunk, ensure_ascii=False) + '\n')
-        
         file_size_kb = output_file.stat().st_size / 1024
-        print(f"  OK: Saved {len(final_chunks)} chunks to {output_file.name} ({file_size_kb:.1f}KB)")
+        print(f"  OK: Saved {len(final_chunks)} chunks to data/chunks/{stem}.jsonl ({file_size_kb:.1f}KB)")
+        
+        # Also save to pipeline/6_chunks/outputs/
+        pipeline_output_file = chunks_dir / f"{stem}.jsonl"
+        with open(pipeline_output_file, 'w', encoding='utf-8') as f:
+            for chunk in final_chunks:
+                f.write(json.dumps(chunk, ensure_ascii=False) + '\n')
+        print(f"  OK: Saved to pipeline/6_chunks/outputs/{stem}.jsonl")
+        
     except Exception as e:
         print(f"  ERROR: {str(e)}")
         import traceback
